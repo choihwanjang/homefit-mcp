@@ -8,6 +8,7 @@ from .kakao import MapError
 from .life import collect_life
 from .market import clean_complexes
 from .models import Location, ResolvedLocation, haversine_m
+from .report import attach_burden, half_up, render
 
 
 async def candidate_regions(conditions, workplaces, maps, max_regions=8):
@@ -103,7 +104,7 @@ async def search(conditions: HomeConditions, maps, routes, public, *, now=None, 
         commute = {w.label: cell["minutes"] for w, cell in zip(conditions.workplaces, cells, strict=True)}
         overages = [cell["duration_seconds"] / 60 - w.max_min
                     for w, cell in zip(conditions.workplaces, cells, strict=True)]
-        reasons = [f"{w.label} 통근 {cell['minutes']}분 (상한 {w.max_min}분)"
+        reasons = [f"{w.label} 통근 {half_up(cell['duration_seconds'] / 60)}분 (상한 {w.max_min}분 초과)"
                    for w, cell in zip(conditions.workplaces, cells, strict=True)
                    if cell["duration_seconds"] > w.max_min * 60]
         if not item["budget_match"]:
@@ -130,7 +131,7 @@ async def search(conditions: HomeConditions, maps, routes, public, *, now=None, 
     for rank, item in enumerate(passed, 1):
         item["rank"] = rank
     bounded = len(complexes) > geocode_limit or len(geocoded) > max_complexes or not conditions.region_queries
-    return {
+    result = {
         "status": "ok" if passed and not unverified and not incomplete_sources else "partial" if passed else "no_verified_match",
         "assumptions": assumptions, "conditions": conditions.model_dump(mode="json"), "months": months,
         "results": passed[:conditions.top_k], "near_miss": near_miss[:5], "unverified": unverified,
@@ -153,3 +154,6 @@ async def search(conditions: HomeConditions, maps, routes, public, *, now=None, 
         ], "attribution": "통근: Google Maps / 주소·시설: Kakao Local / 실거래·병의원·상권: 각 공공데이터 제공기관",
         "generated_at": datetime.now(UTC).isoformat(),
     }
+    attach_burden(result, conditions.assets_man)
+    result["report_markdown"] = render(result)
+    return result

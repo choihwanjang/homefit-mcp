@@ -104,6 +104,21 @@
       "default": null,
       "title": "Rent Max Man"
     },
+    "assets_man": {
+      "anyOf": [
+        {
+          "maximum": 1000000,
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "보증금에 먼저 쓸 모아 둔 돈(만원). 월 부담 계산에만 쓰고 외부로 보내지 않음",
+      "title": "Assets Man"
+    },
     "area_m2": {
       "anyOf": [
         {

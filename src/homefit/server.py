@@ -23,6 +23,7 @@ from .home_search import search
 from .kakao import MapError
 from .local import KakaoLocal
 from .public_data import PublicData
+from .report import render
 from .webui import is_local_ui_request, mount_web
 
 PROJECT_DIR = Path(__file__).resolve().parents[2]
@@ -54,8 +55,14 @@ def get_server_info() -> dict[str, Any]:
 
 
 async def run_search(conditions: HomeConditions) -> dict[str, Any]:
+    result = await _run_search(conditions)
+    result.setdefault("report_markdown", render(result))
+    return result
+
+
+async def _run_search(conditions: HomeConditions) -> dict[str, Any]:
     try:
-        async with tool_slots, asyncio.timeout(240), AsyncExitStack() as stack:
+        async with tool_slots, asyncio.timeout(90), AsyncExitStack() as stack:
             maps = await stack.enter_async_context(KakaoLocal(os.getenv("KAKAO_REST_API_KEY", ""), max_calls=300))
             routes = await stack.enter_async_context(GoogleRoutes(
                 os.getenv("GOOGLE_PLACES_API_KEY") or os.getenv("GOOGLE_MAPS_API_KEY", "")))
@@ -67,7 +74,7 @@ async def run_search(conditions: HomeConditions) -> dict[str, Any]:
     except ValueError as error:
         return {"status": "error", "error": {"code": "INVALID_CONDITIONS", "message": str(error)}, "results": []}
     except TimeoutError:
-        return {"status": "error", "error": {"code": "TOOL_TIMEOUT", "message": "240초 안에 조회를 완료하지 못했습니다. region_queries로 탐색 지역을 좁혀 주세요."},
+        return {"status": "error", "error": {"code": "TOOL_TIMEOUT", "message": "90초 안에 조회를 완료하지 못했습니다. region_queries로 탐색 지역을 좁혀 주세요."},
                 "results": [], "near_miss": []}
 
 

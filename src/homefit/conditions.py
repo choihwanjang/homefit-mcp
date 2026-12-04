@@ -28,6 +28,8 @@ class HomeConditions(StrictModel):
     deal: Literal["전세", "월세"] = "전세"
     deposit_max_man: int | None = Field(default=None, ge=0, le=1000000)
     rent_max_man: int | None = Field(default=None, ge=0, le=10000)
+    assets_man: int | None = Field(default=None, ge=0, le=1000000,
+                                   description="보증금에 먼저 쓸 모아 둔 돈(만원). 월 부담 계산에만 쓰고 외부로 보내지 않음")
     area_m2: tuple[float, float] | None = None
     house_types: list[HouseType] = Field(default_factory=lambda: ["아파트"], min_length=1, max_length=3)
     priority: str = "both"
