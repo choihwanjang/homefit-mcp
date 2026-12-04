@@ -1,0 +1,16 @@
+{
+  "household_type": "신혼부부",
+  "workplaces": [
+    {"location": {"name": "서울 강남역"}, "max_commute_minutes": 40, "days_per_week": 5},
+    {"location": {"name": "서울 여의도역"}, "max_commute_minutes": 40, "days_per_week": 5}
+  ],
+  "candidates": [
+    {"name": "서울 사당역"},
+    {"name": "서울 대방역"},
+    {"name": "서울 당산역"}
+  ],
+  "amenities": ["마트", "병원", "공원"],
+  "radius_m": 800,
+  "commute_weight": 0.7,
+  "top_k": 3
+}

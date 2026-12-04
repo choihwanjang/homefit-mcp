@@ -1,0 +1,11 @@
+{
+  "workplaces": [{"label": "직장", "query": "강남역", "max_min": 45}],
+  "deal": "월세",
+  "deposit_max_man": 2000,
+  "rent_max_man": 60,
+  "area_m2": [15, 35],
+  "house_types": ["오피스텔"],
+  "priority": "both",
+  "region_queries": ["서울 관악구", "서울 동작구"],
+  "top_k": 3
+}

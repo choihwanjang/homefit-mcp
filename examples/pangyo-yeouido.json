@@ -1,0 +1,15 @@
+{
+  "workplaces": [
+    {"label": "남편", "query": "판교역", "arrive_by": "08:30", "max_min": 50},
+    {"label": "아내", "query": "여의도역", "arrive_by": "08:30", "max_min": 50}
+  ],
+  "deal": "전세",
+  "deposit_max_man": 40000,
+  "rent_max_man": null,
+  "area_m2": [55, 62],
+  "house_types": ["아파트"],
+  "priority": "both",
+  "family": {"kids": "초등"},
+  "region_queries": ["서울 관악구 봉천동"],
+  "top_k": 5
+}

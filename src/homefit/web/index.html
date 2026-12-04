@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>HomeFit · 출근과 생활에 맞는 집</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/web/style.css">
+  <script src="/web/app.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <a class="brand" href="/" aria-label="HomeFit 홈"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M5 14 16 5l11 9v13H5Z"/><path d="M12 27V16h8v11"/></svg><span>HomeFit<span class="brand-dot">.</span></span></a>
+    <div class="header-right"><span class="local-label">내 컴퓨터에서 테스트 중</span><span class="version">PROTOTYPE</span></div>
+  </header>
+  <main>
+    <section class="intro">
+      <div><p class="eyebrow">일상의 시작점을 찾는 일</p><h1>출근도, 생활도.<br class="mobile-break"> 나에게 맞는 집을 찾아요.</h1><p class="intro-copy">직장까지의 이동과 최근 신규 전월세 계약을 함께 확인해요.</p></div>
+      <div class="connections" aria-label="API 연결 상태"><span id="connection-message">연결 상태 확인 중</span><div id="connection-badges" class="connection-badges"></div></div>
+    </section>
+    <div class="workspace">
+      <aside class="input-panel">
+        <div class="panel-heading"><div><p class="eyebrow">나의 기준</p><h2>어떤 집을 찾으세요?</h2></div><span class="step-count">조건 입력</span></div>
+        <form id="search-form">
+          <fieldset><legend>함께 사는 사람</legend><div class="segmented mode-control"><label><input type="radio" name="mode" value="couple" checked><span>두 사람</span></label><label><input type="radio" name="mode" value="single"><span>1인가구</span></label></div></fieldset>
+          <fieldset class="workplace"><legend>직장 1</legend><div class="field"><label for="work1">직장 주소 또는 역 이름</label><input id="work1" name="work1" maxlength="150" required placeholder="예: 판교역"></div><div class="field-row"><div class="field"><label for="limit1">편도 최대</label><div class="unit-input"><input id="limit1" type="number" min="5" max="180" value="50" required><span>분</span></div></div><div class="field"><label for="arrival1">출근 도착 시각</label><input id="arrival1" type="time" value="08:30" required></div></div></fieldset>
+          <fieldset id="workplace2" class="workplace"><legend>직장 2</legend><div class="field"><label for="work2">직장 주소 또는 역 이름</label><input id="work2" name="work2" maxlength="150" required placeholder="예: 여의도역"></div><div class="field-row"><div class="field"><label for="limit2">편도 최대</label><div class="unit-input"><input id="limit2" type="number" min="5" max="180" value="50" required><span>분</span></div></div><div class="field"><label for="arrival2">출근 도착 시각</label><input id="arrival2" type="time" value="08:30" required></div></div></fieldset>
+          <fieldset><legend>거래와 예산</legend><div class="segmented"><label><input type="radio" name="deal" value="전세" checked><span>전세</span></label><label><input type="radio" name="deal" value="월세"><span>월세</span></label></div><div class="field budget-field"><label for="deposit">보증금 상한</label><div class="unit-input"><input id="deposit" type="number" min="0" max="1000000" step="100" value="40000" required><span>만원</span></div><span id="deposit-human" class="field-note">4억원</span></div><div id="rent-field" class="field" hidden><label for="rent">월세 상한 <span class="muted">관리비 제외</span></label><div class="unit-input"><input id="rent" type="number" min="0" max="10000" value="60"><span>만원</span></div></div></fieldset>
+          <fieldset><legend>집의 형태</legend><div class="house-types"><label><input type="checkbox" name="house-type" value="아파트" checked><span>아파트</span></label><label><input type="checkbox" name="house-type" value="오피스텔"><span>오피스텔</span></label><label><input type="checkbox" name="house-type" value="연립다세대"><span>연립·다세대</span></label></div><div class="field area-field"><label for="area-min">전용면적 범위</label><div class="area-inputs"><div class="unit-input"><input id="area-min" type="number" min="1" max="1000" step="0.1" value="55" required><span>㎡</span></div><span class="range-symbol">~</span><div class="unit-input"><input id="area-max" aria-label="최대 전용면적" type="number" min="1" max="1000" step="0.1" value="62" required><span>㎡</span></div></div></div></fieldset>
+          <details class="advanced" open><summary>지역과 생활 조건</summary><div class="field"><label for="regions">찾아볼 지역 <span class="optional">선택</span></label><textarea id="regions" rows="2" maxlength="800" placeholder="예: 서울 관악구, 서울 동작구"></textarea><span class="field-note">쉼표·줄바꿈으로 구분해요. 비우면 직장 주변을 탐색해요.</span></div><div class="field"><label for="priority">더 중요하게 볼 기준</label><select id="priority"><option value="both">두 사람 모두 짧은 통근</option><option value="fair">두 사람의 통근 차이가 작게</option><option value="favor:직장 1">직장 1에 더 가깝게</option><option value="favor:직장 2">직장 2에 더 가깝게</option></select></div><label class="check-line"><input id="kids" type="checkbox"><span>자녀 관련 인프라도 확인할게요</span></label><div id="kids-field" class="field" hidden><label for="kids-age">자녀 연령</label><select id="kids-age"><option value="초등">초등학생</option><option value="영유아">영유아</option></select></div><div class="field date-field"><label for="arrival-date">출근 검증 날짜 <span class="optional">선택</span></label><input id="arrival-date" type="date"><span class="field-note">비워 두면 다음 평일이에요. 공휴일은 별도 확인이 필요해요.</span></div></details>
+          <div id="form-error" class="form-error" role="alert" hidden></div>
+          <div class="submit-area"><button id="submit-button" type="submit" class="button-primary"><span class="button-icon" aria-hidden="true">⌕</span><span id="submit-label">조건에 맞는 집 찾기</span></button><p>검색하면 실제 지도·공공데이터 API를 조회해요.</p></div>
+        </form>
+      </aside>
+      <section class="results-panel" aria-label="추천 결과">
+        <div class="results-toolbar"><div><p class="eyebrow">직접 시험해 보세요</p><h2>내 조건으로 비교하기</h2></div><div class="presets"><button type="button" data-preset="couple">판교·여의도 예시</button><button type="button" data-preset="single">1인가구 예시</button></div></div>
+        <div id="search-state" class="search-state" role="status" aria-live="polite" hidden></div>
+        <div id="result-content" aria-live="polite">
+          <div class="empty-state"><div class="empty-illustration" aria-hidden="true"><svg viewBox="0 0 300 190"><path class="map-road" d="M15 145 95 100l70 30 115-65M65 15l45 165M165 10l-10 165"/><path class="map-block" d="m40 55 42-23 10 40-42 23ZM178 120l49-28 34 23-49 28Z"/><path class="home-shape" d="m115 68 42-34 43 34v66h-85Z"/><path class="home-door" d="M146 134V95h23v39"/><circle class="map-pin" cx="73" cy="124" r="12"/><circle class="map-pin-core" cx="73" cy="124" r="4"/><circle class="map-pin" cx="241" cy="49" r="12"/><circle class="map-pin-core" cx="241" cy="49" r="4"/></svg></div><span class="empty-kicker">지도와 데이터로 확인하는 주거 탐색</span><h3>살고 싶은 집의 기준부터<br>하나씩 골라보세요.</h3><p>왼쪽에 조건을 입력하고 검색하면<br>통근·가격·생활을 한눈에 비교할 수 있어요.</p><div class="feature-tags"><span>신규 계약 기준</span><span>출근 도착 시각 반영</span><span>예산·통근 초과 구분</span></div></div>
+        </div>
+        <footer class="data-note"><strong>현재 매물이 아닌, 실거래 기반 단지 후보예요.</strong><p>최근 3개월 신규 계약을 기준으로 비교합니다. 관리비·공실·입주 가능 여부는 별도 확인이 필요해요.</p><p class="source-attribution">통근: Google Maps · 주소·시설: Kakao Local · 실거래·생활: 공공데이터</p></footer>
+      </section>
+    </div>
+  </main>
+  <footer class="page-footer"><span>HomeFit</span><span>나의 출근길에서, 함께할 동네까지.</span></footer>
+</body>
+</html>

@@ -1,0 +1,202 @@
+{
+  "$defs": {
+    "Family": {
+      "additionalProperties": false,
+      "properties": {
+        "kids": {
+          "anyOf": [
+            {
+              "maxLength": 30,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Kids"
+        }
+      },
+      "title": "Family",
+      "type": "object"
+    },
+    "HomeWorkplace": {
+      "additionalProperties": false,
+      "properties": {
+        "query": {
+          "maxLength": 150,
+          "minLength": 2,
+          "title": "Query",
+          "type": "string"
+        },
+        "label": {
+          "default": "",
+          "maxLength": 30,
+          "title": "Label",
+          "type": "string"
+        },
+        "arrive_by": {
+          "default": "08:30",
+          "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$",
+          "title": "Arrive By",
+          "type": "string"
+        },
+        "max_min": {
+          "default": 60,
+          "maximum": 180,
+          "minimum": 5,
+          "title": "Max Min",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "title": "HomeWorkplace",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "workplaces": {
+      "items": {
+        "$ref": "#/$defs/HomeWorkplace"
+      },
+      "maxItems": 2,
+      "minItems": 1,
+      "title": "Workplaces",
+      "type": "array"
+    },
+    "deal": {
+      "default": "전세",
+      "enum": [
+        "전세",
+        "월세"
+      ],
+      "title": "Deal",
+      "type": "string"
+    },
+    "deposit_max_man": {
+      "anyOf": [
+        {
+          "maximum": 1000000,
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Deposit Max Man"
+    },
+    "rent_max_man": {
+      "anyOf": [
+        {
+          "maximum": 10000,
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Rent Max Man"
+    },
+    "area_m2": {
+      "anyOf": [
+        {
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Area M2"
+    },
+    "house_types": {
+      "items": {
+        "enum": [
+          "아파트",
+          "오피스텔",
+          "연립다세대"
+        ],
+        "type": "string"
+      },
+      "maxItems": 3,
+      "minItems": 1,
+      "title": "House Types",
+      "type": "array"
+    },
+    "priority": {
+      "default": "both",
+      "title": "Priority",
+      "type": "string"
+    },
+    "family": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Family"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "arrival_date": {
+      "anyOf": [
+        {
+          "format": "date",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Arrival Date"
+    },
+    "region_queries": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 12,
+          "minItems": 1,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Region Queries"
+    },
+    "top_k": {
+      "default": 5,
+      "maximum": 8,
+      "minimum": 1,
+      "title": "Top K",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "workplaces"
+  ],
+  "title": "HomeConditions",
+  "type": "object"
+}
