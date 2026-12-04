@@ -128,7 +128,14 @@ examples/single-officetel.json 강남 직장 1인 월세 예시 조건
 
 빌더에서 직접 도구를 호출하려면 로컬 주소가 아닌 접근 가능한 HTTPS 서버가 필요합니다.
 Dockerfile은 포트 8000의 Streamable HTTP 서버를 실행하도록 준비되어 있습니다.
-이 컴퓨터의 Docker 엔진이 실행되지 않아 컨테이너 빌드는 아직 검증하지 않았습니다.
+Docker 이미지 빌드, 비루트 사용자 캐시 생성, 컨테이너 기동과 MCP 도구 목록 조회를 확인했습니다.
+인증 없는 MCP 요청은 401, 외부의 로컬 테스트 화면 요청은 404로 차단됩니다.
+
+소스 저장소: https://github.com/choihwanjang/homefit-mcp (공개, main)
+빌더 워크스페이스 HomeFit에 Git 소스 방식의 MCP 서버를 등록했습니다.
+서버 ID: `5b9a7503-3ab9-4bf6-91f4-21f072a739ae`
+현재 상태는 **배포 전**이며 릴리즈 제출·운영자 검수·배포·에이전트 도구 연결은 완료되지 않았습니다.
+`.env`와 실제 API 키는 Git 저장소나 Docker 이미지에 포함하지 않습니다.
 
 외부 서버 실행 환경:
     HOMEFIT_HOST=0.0.0.0
