@@ -39,3 +39,13 @@ def test_unknown_host_is_rejected():
     with TestClient(create_app(""), base_url="http://untrusted.example") as client:
         assert client.post("/mcp", headers={"Accept": "application/json, text/event-stream"},
                            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).status_code == 421
+
+
+def test_builder_hosted_mode_accepts_platform_host_without_token(monkeypatch):
+    monkeypatch.setenv("HOMEFIT_HOSTED_BY_BUILDER", "1")
+    with TestClient(create_app(""), base_url="http://homefit-housing-mcp.internal:8000") as client:
+        response = client.post("/mcp", headers={"Accept": "application/json, text/event-stream"},
+                               json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
+        assert response.status_code == 200
+        names = {tool["name"] for tool in response.json()["result"]["tools"]}
+        assert {"search_homes", "check_place", "get_server_info"} <= names

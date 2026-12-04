@@ -117,10 +117,17 @@ class BearerGuard:
         await self.app(scope, receive, send)
 
 
+def builder_hosted() -> bool:
+    """Be My Agent 빌더가 직접 띄우는 컨테이너. 빌더가 보내는 Host·인증 헤더가 문서에 없어서
+    이 모드에서는 Host 검사와 토큰을 끈다(컨테이너 주소는 빌더 안에서만 쓰인다는 전제)."""
+    return os.getenv("HOMEFIT_HOSTED_BY_BUILDER", "").strip() == "1"
+
+
 def create_app(token: str | None = None):
     hosts = ["127.0.0.1:*", "localhost:*", "[::1]:*"]
     hosts += [host.strip() for host in os.getenv("HOMEFIT_ALLOWED_HOSTS", "").split(",") if host.strip()]
     security = TransportSecuritySettings(
+        enable_dns_rebinding_protection=not builder_hosted(),
         allowed_hosts=hosts,
         allowed_origins=["http://127.0.0.1:*", "http://localhost:*"],
     )
@@ -144,7 +151,7 @@ def main():
         return
     host = os.getenv("HOMEFIT_HOST", "127.0.0.1")
     token = os.getenv("HOMEFIT_MCP_TOKEN", "")
-    if host not in {"127.0.0.1", "localhost", "::1"} and len(token) < 24:
+    if host not in {"127.0.0.1", "localhost", "::1"} and len(token) < 24 and not builder_hosted():
         raise SystemExit("외부 주소 바인딩에는 HOMEFIT_MCP_TOKEN(24자 이상)을 설정하세요.")
     uvicorn.run(create_app(token), host=host, port=int(os.getenv("HOMEFIT_PORT", "8000")), access_log=False)
 

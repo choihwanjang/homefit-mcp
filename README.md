@@ -135,6 +135,13 @@ examples/pangyo-yeouido.json    판교·여의도 전세 예시 조건
 examples/single-officetel.json 강남 직장 1인 월세 예시 조건
 ```
 
+## 빌더에 직접 띄울 때 (Git 소스 빌드)
+
+빌더 MCP Server 설정의 **환경 변수**에 `HOMEFIT_HOSTED_BY_BUILDER=1`을 넣습니다.
+빌더가 컨테이너를 부를 때 쓰는 Host·인증 헤더가 문서에 없어서, 이 값이 있으면 Host 검사와 토큰 요구를 끕니다.
+**시크릿**에는 `KAKAO_REST_API_KEY`, `GOOGLE_PLACES_API_KEY`, `DATA_GO_KR_SERVICE_KEY`를 넣습니다.
+월 부담 열이 필요하면 환경 변수에 `HOMEFIT_BASE_RATE`, `HOMEFIT_BASE_RATE_SOURCE`를 추가합니다.
+
 ## 빌더 연결
 
 빌더에서 직접 도구를 호출하려면 로컬 주소가 아닌 접근 가능한 HTTPS 서버가 필요합니다.
