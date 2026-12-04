@@ -7,6 +7,7 @@ from typing import Any
 
 import httpx
 
+from .aio import Pending
 from .models import Location, ResolvedLocation, haversine_m
 
 DOCS_URL = "https://developers.kakao.com/docs/ko/kakaomap/rest-api"
@@ -24,7 +25,8 @@ class MapError(Exception):
 class KakaoMaps:
     """One request-scoped client; no persistent storage of queried locations."""
 
-    def __init__(self, key: str, *, transport: httpx.AsyncBaseTransport | None = None, max_calls: int = 100):
+    def __init__(self, key: str, *, transport: httpx.AsyncBaseTransport | None = None, max_calls: int = 100,
+                 shared_cache=None):
         if not key or key.strip().lower() in {"your-key", "your_api_key", "여기에_키_입력"}:
             raise MapError("MISSING_API_KEY", "프로젝트 .env의 KAKAO_REST_API_KEY를 설정하세요.", fatal=True)
         self.client = httpx.AsyncClient(
@@ -33,7 +35,9 @@ class KakaoMaps:
         )
         self.calls = 0
         self.max_calls = max_calls
-        self.cache: dict[tuple, tuple[dict, str]] = {}
+        # shared_cache를 주면 요청 사이에도 같은 응답을 다시 쓴다(메모리에만 둔다). 없으면 이 요청 안에서만 쓴다.
+        self.cache = shared_cache if shared_cache is not None else {}
+        self.pending = Pending()
 
     async def __aenter__(self):
         return self
@@ -43,8 +47,12 @@ class KakaoMaps:
 
     async def get(self, path: str, params: dict[str, Any]) -> tuple[dict, str]:
         cache_key = (path, tuple(sorted(params.items())))
-        if cache_key in self.cache:
-            return self.cache[cache_key]
+        cached = self.cache.get(cache_key)
+        if cached is not None:
+            return cached
+        return await self.pending.once(cache_key, lambda: self.fetch(cache_key, path, params))
+
+    async def fetch(self, cache_key, path: str, params: dict[str, Any]) -> tuple[dict, str]:
         for attempt in range(2):
             if self.calls >= self.max_calls:
                 raise MapError("CALL_BUDGET_EXCEEDED", "한 번의 추천에 허용된 지도 호출 수를 초과했습니다.", fatal=True)
@@ -88,8 +96,11 @@ class KakaoMaps:
         except (KeyError, TypeError, ValueError):
             raise MapError("INVALID_MAP_RESPONSE", "장소 응답에 이름 또는 좌표가 누락되었습니다.") from None
 
-    async def search(self, query: str):
-        data, at = await self.get("/v2/local/search/keyword.json", {"query": query, "size": 5})
+    async def search(self, query: str, *, center: tuple[float, float] | None = None, radius_m: int = 20000):
+        params: dict[str, Any] = {"query": query, "size": 5}
+        if center:
+            params.update({"x": f"{center[1]:.6f}", "y": f"{center[0]:.6f}", "radius": radius_m})
+        data, at = await self.get("/v2/local/search/keyword.json", params)
         return [self.place(d) for d in data.get("documents", [])], at
 
     async def resolve(self, location: Location) -> ResolvedLocation:
@@ -108,23 +119,35 @@ class KakaoMaps:
                 )
             except (KeyError, ValueError, TypeError):
                 raise MapError("INVALID_MAP_RESPONSE", "주소 검색 응답에 좌표가 없습니다.") from None
+        from .place_region import address_in_region, region_center, region_hint
+        hint, rest = region_hint(location.name)
         places, _ = await self.search(location.name)
-        if not places:
+        pool = places
+        if hint:
+            pool = [p for p in places if address_in_region(p.address, hint)]
+            center = None if pool else region_center(hint)
+            if not pool and center:
+                retried, _ = await self.search(rest, center=center)
+                pool = [p for p in retried if address_in_region(p.address, hint)]
+            if not pool:
+                pool = places   # 그 지역에서 끝내 못 찾았다: 지역 없이 찾은 후보를 쓰고, 어긋남은 호출한 쪽이 알린다
+        if not pool:
             raise MapError("LOCATION_NOT_FOUND", f"장소를 찾을 수 없습니다: {location.name}")
         # Different lines of the same station can share a name and nearby entrances.
         def normalized(value):
             value = re.sub(r"\s+\S*(?:호선|선)$", "", value)
             return re.sub(r"^(서울특별시|서울)\s*", "", value).replace(" ", "")
-        exact = [p for p in places if normalized(p.name) == normalized(location.name)]
+        names = {normalized(location.name)} | ({normalized(rest)} if hint else set())
+        exact = [p for p in pool if normalized(p.name) in names]
         if len(exact) == 1:
             return exact[0]
         if exact and all(haversine_m(exact[0], p) <= 250 for p in exact):
             return exact[0].model_copy(update={"resolution": "동일 역의 250m 이내 대표 검색 지점"})
-        if len(places) == 1:
-            return places[0]
+        if len(pool) == 1:
+            return pool[0]
         raise MapError(
             "AMBIGUOUS_LOCATION", f"'{location.name}'은 여러 지점이 있습니다. 정확한 건물명 또는 도로명 주소를 입력하세요.",
-            details={"matches": [p.model_dump() for p in places]},
+            details={"matches": [p.model_dump() for p in pool]},
         )
 
     async def transit(self, origin: ResolvedLocation, destination: ResolvedLocation):

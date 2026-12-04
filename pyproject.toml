@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "homefit-mcp"
-version = "0.2.0"
+version = "0.4.0"
 description = "Home search verification with public rental contracts, Kakao Local and Google Routes"
 requires-python = ">=3.11"
 dependencies = ["mcp==2.3.0", "httpx>=0.28,<0.29", "python-dotenv>=1.1,<2", "uvicorn>=0.35,<1", "defusedxml==0.7.1"]
@@ -19,7 +19,7 @@ homefit-mcp = "homefit.server:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-homefit = ["web/*.html", "web/*.css", "web/*.js"]
+homefit = ["web/*.html", "web/*.css", "web/*.js", "data/*.json"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

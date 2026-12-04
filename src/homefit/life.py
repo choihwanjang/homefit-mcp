@@ -32,33 +32,88 @@ def hours_summary(hospitals):
             "hours_unknown": unknown, "basis": "제공된 정규 진료시간 기준·당일 운영 보장 아님"}
 
 
+def education_plan(conditions):
+    """가구·아이 시기별로 볼 교육 인프라. 1인가구는 빈 집합이라 교육 쪽 API를 부르지 않는다."""
+    household = getattr(conditions, "household", None)
+    family = conditions.family
+    stage = family.stage if family else None
+    if household not in ("신혼", "가족") and not (family and (family.kids or stage)):
+        return set()
+    if stage == "영유아":
+        return {"daycare", "pediatrics", "elementary"}
+    if stage == "초등":
+        return {"elementary", "academy", "pediatrics"}
+    if stage == "중고등":
+        return {"middle", "academy"}
+    return {"daycare", "academy", "elementary", "pediatrics"}
+
+
+def shown_shops(conditions):
+    """보고서에 개수를 보여 줄 가게. 혼자 살면 빨래방·헬스장, 둘 이상이 살면 장 보는 가게를 본다."""
+    return ["반찬", "정육", "청과"] if education_plan(conditions) else ["코인세탁", "헬스"]
+
+
+CLOSED_SCHOOL = ("휴교", "폐교")
+
+
+def nearest_school(result, word):
+    # 카카오는 문 닫은 학교를 '○○초등학교 (휴교)'처럼 이름에 적어 준다. 다닐 수 없는 학교는 뺀다.
+    places = [p for p in result["schools_1km"].get("places", [])
+              if word in p["name"] and not any(closed in p["name"] for closed in CLOSED_SCHOOL)]
+    if not places:
+        return {"status": "unverified", "reason": f"반환된 학교 후보에서 {word}를 확인하지 못했습니다."}
+    closest = min(places, key=lambda p: p["straight_distance_m"])
+    return {**closest, "walk_min_estimate": round(closest["straight_distance_m"] / 67, 1),
+            "basis": "직선거리÷67m/분의 참고 추정·보행경로와 배정 학교 아님"}
+
+
 async def collect_life(center, region, conditions, maps, public):
     result = {}
-    async def category(name, code, radius):
+    async def category(name, code, radius, query=None):
         try:
-            result[name] = await maps.category(center, code, radius)
+            result[name] = (await maps.category(center, code, radius, query=query) if query
+                            else await maps.category(center, code, radius))
         except MapError as error:
             if error.fatal:
                 raise
             result[name] = {"status": "unverified", "error": error.as_dict()}
 
-    await category("mart_1km", "MT1", 1000)
+    async def around(name, code, query=None, near=1000, far=2000):
+        """1km 안만 세면 동네 경계·중심 위치 때문에 0이 나오기 쉽다(송정동 소아과: 1km 0곳, 2km 9곳).
+        한 번의 2km 검색으로 1km·2km 개수와 가장 가까운 거리를 함께 낸다. 호출 수는 그대로다."""
+        await category(name, code, far, query)
+        found = result[name]
+        if found.get("status") != "verified":
+            return
+        places = found.get("places", [])
+        within = [p for p in places if p["straight_distance_m"] <= near]
+        # 결과는 최대 15곳만 오므로 15곳 모두 1km 안이면 1km 개수는 '15곳 이상'으로만 안다.
+        capped = len(places) == 15 and len(within) == 15 and found["count"] > 15
+        found.update({"count_near": None if capped else len(within), "count_near_min": len(within),
+                      "near_m": near, "far_m": far, "count_far": found["count"],
+                      "nearest_m": places[0]["straight_distance_m"] if places else None})
+
+    await around("mart", "MT1")
     await category("nearest_station", "SW8", 1500)
     if result["nearest_station"].get("places"):
         nearest = min(result["nearest_station"]["places"], key=lambda p: p["straight_distance_m"])
         result["nearest_station"]["nearest"] = nearest
-    has_kids = bool(conditions.family and conditions.family.kids)
-    if has_kids:
-        await category("daycare_500m", "PS3", 500)
-        await category("academy_1km", "AC5", 1000)
-        await category("schools_1km", "SC4", 1000)
-        elementary = [p for p in result["schools_1km"].get("places", []) if "초등학교" in p["name"]]
-        if elementary:
-            closest = min(elementary, key=lambda p: p["straight_distance_m"])
-            result["elementary"] = {**closest, "walk_min_estimate": round(closest["straight_distance_m"] / 67, 1),
-                "basis": "직선거리÷67m/분의 참고 추정·보행경로와 배정 학교 아님"}
-        else:
-            result["elementary"] = {"status": "unverified", "reason": "반환된 학교 후보에서 초등학교를 확인하지 못했습니다."}
+    # 교육 인프라는 신혼·가족만, 그것도 아이 시기에 필요한 것만 본다. 1인가구는 호출하지 않는다.
+    plan = education_plan(conditions)
+    if plan:
+        if "daycare" in plan:
+            await category("daycare_500m", "PS3", 500)
+        if "academy" in plan:
+            await category("academy_1km", "AC5", 1000)
+        if plan & {"elementary", "middle"}:
+            await category("schools_1km", "SC4", 1000)
+            if "elementary" in plan:
+                result["elementary"] = nearest_school(result, "초등학교")
+            if "middle" in plan:
+                result["middle_school"] = nearest_school(result, "중학교")
+    if "pediatrics" in plan:
+        # 개수·거리는 카카오 장소(구 경계와 무관), 일요일 진료는 공공 병의원 진료시간으로 본다.
+        await around("pediatrics_map", "HP8", query="소아청소년과")
         try:
             data = await public.hospitals(region["sido"], region["sigungu"])
             nearby = []
@@ -70,7 +125,7 @@ async def collect_life(center, region, conditions, maps, public):
                                              latitude=float(row["wgs84Lat"]), resolution="공공 병의원 위치")
                 except (KeyError, ValueError, TypeError):
                     continue
-                if haversine_m(center, point) <= 1000:
+                if haversine_m(center, point) <= 2000:
                     nearby.append(row)
             # The list API may omit hours. Enrich a bounded number of hospitals via the official detail API.
             for index, row in enumerate(nearby):
@@ -83,20 +138,23 @@ async def collect_life(center, region, conditions, maps, public):
                             nearby[index] = {**row, **detail["items"][0]}
                     except MapError:
                         pass  # Missing hours remain explicitly unknown below.
-            result["pediatrics"] = {"status": "verified" if data["complete"] else "partial", "count_1km": len(nearby),
+            result["pediatrics"] = {"status": "verified" if data["complete"] else "partial", "count_2km_public": len(nearby),
                 **hours_summary(nearby), "retrieved_at": data["retrieved_at"],
                 "source_url": "https://www.data.go.kr/data/15000736/openapi.do",
-                "scope": "동일 시군구 내 소아 명칭 병의원·경계 너머 병원은 미포함·야간 미제공은 미확인"}
+                "scope": "진료시간은 동일 시군구 공공 병의원 중 소아 명칭·2km 안만 확인·경계 너머 병원 진료시간은 미포함"}
         except MapError as error:
             result["pediatrics"] = {"status": "unverified", "error": error.as_dict()}
-    else:
+    if not plan:
         await category("convenience_500m", "CS2", 500)
         await category("pharmacy_1km", "PM9", 1000)
         result["late_pharmacy"] = {"status": "not_available", "reason": "약국별 야간 영업시간은 이 버전에서 검증하지 않습니다."}
     try:
         data = await public.stores(center.longitude, center.latitude)
-        kinds = {"반찬": ["반찬"], "정육": ["정육", "육류"], "세탁": ["세탁"], "청과": ["과일", "채소", "청과"],
-                 "빵": ["빵", "제과"], "헬스": ["헬스", "체력", "피트니스"], "코인세탁": ["셀프세탁", "코인세탁"]}
+        # 업종 소분류 이름 기준(2026-12 응답에서 확인: '셀프 빨래방', '세탁소', '헬스장', '반찬/식료품 소매업',
+        # '정육점', '채소/과일 소매업', '빵/도넛'). 예전 낱말 '셀프세탁'은 실제 이름과 달라 늘 0곳이었다.
+        kinds = {"반찬": ["반찬"], "정육": ["정육", "육류"], "세탁": ["세탁소"], "청과": ["과일", "채소", "청과"],
+                 "빵": ["빵", "제과"], "헬스": ["헬스", "체력", "피트니스"],
+                 "코인세탁": ["빨래방", "셀프세탁", "코인세탁"]}
         counts = {name: 0 for name in kinds}
         seen = set()
         for row in data["items"]:
@@ -104,13 +162,14 @@ async def collect_life(center, region, conditions, maps, public):
             if identity in seen:
                 continue
             seen.add(identity)
-            business = str(row.get("indsSclsNm", ""))
+            business = str(row.get("indsSclsNm", "")).replace(" ", "")
             for name, words in kinds.items():
                 if any(word in business for word in words):
                     counts[name] += 1
         result["stores_500m"] = {"status": "verified" if data["complete"] else "partial", "counts": counts,
+            "show": shown_shops(conditions),
             "retrieved_at": data["retrieved_at"], "source_url": "https://www.data.go.kr/data/15012005/openapi.do",
             "basis": "상권업종 소분류 명칭 포함 기준·업종 등록 기준·실제 영업 여부 미검증"}
     except MapError as error:
-        result["stores_500m"] = {"status": "unverified", "error": error.as_dict()}
+        result["stores_500m"] = {"status": "unverified", "error": error.as_dict(), "show": shown_shops(conditions)}
     return result

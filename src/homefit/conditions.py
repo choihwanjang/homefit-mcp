@@ -1,105 +1,753 @@
 from __future__ import annotations
 
+import math
 import re
 from datetime import date, datetime, timedelta, timezone
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, PrivateAttr, ValidationError, computed_field, field_validator, model_validator
 
 from .models import StrictModel
+from .units import span
 
 KST = timezone(timedelta(hours=9))
-HouseType = Literal["아파트", "오피스텔", "연립다세대"]
+AREA_SPREAD_M2 = 5.0
+# 크기를 말하지 않으면 가구 유형으로 정한다. 크기가 섞이면 동네 시세 평균이 의미가 없어진다.
+DEFAULT_AREA = {"1인": [15, 40], "신혼": [54, 64], "가족": [79, 89]}
+HouseType = Literal["아파트", "오피스텔", "연립다세대", "단독다가구"]
+HOUSE_TYPES = ("아파트", "오피스텔", "연립다세대", "단독다가구")
+ROOM_TYPES = ["오피스텔", "연립다세대", "단독다가구"]  # 원룸·투룸이라고만 하면 이 셋을 본다
+
+SOFT_DAYS = 2  # 주 2회 이하로 가는 곳은 상한을 따로 주지 않으면 탈락시키지 않고 시간만 비교한다.
+MAX_PLACES = 3
+
+# ---------------------------------------------------------------------------
+# 너그럽게 읽기
+#
+# 조건은 LLM이 만든다. "9:00", "신혼부부", "4억", label: null 같은 작은 차이로 실행이 실패하면
+# 사용자는 영어 오류 글만 본다. 뜻이 분명한 값은 고쳐 읽고, 뜻을 바꿔 읽은 것은 가정(assumptions)에 적는다.
+# 뜻을 알 수 없는 값만 오류로 남긴다.
+# ---------------------------------------------------------------------------
+BLANKS = {"", "○", "o", "-", "–", "없음", "모름", "미정", "null", "none", "n/a", "해당없음"}
+
+
+def is_blank(value) -> bool:
+    return value is None or (isinstance(value, str) and value.strip().lower().replace(" ", "") in BLANKS)
+
+
+def josa(word: str, with_final: str, without_final: str) -> str:
+    """받침에 맞는 조사. josa('건국대학교', '은', '는') → '는'. 한글이 아니면 받침 없는 쪽."""
+    last = word.rstrip("'\")] ")[-1:] if word else ""
+    if "가" <= last <= "힣":
+        return with_final if (ord(last) - 0xAC00) % 28 else without_final
+    if last.isdigit():
+        return with_final if last in "013678" else without_final
+    return without_final
+
+
+def parse_time(value) -> str | None:
+    """'9:00'·'9시 30분'·'오후 2시'·'0900'·9 → 'HH:MM'. 읽지 못하면 None."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, float) and value == int(value):
+        value = int(value)
+    text = str(value).strip().lower()
+    if not text:
+        return None
+    afternoon = any(word in text for word in ("오후", "저녁", "밤", "pm", "p.m"))
+    morning = any(word in text for word in ("오전", "아침", "새벽", "am", "a.m"))
+    match = re.search(r"(\d{1,2})\s*[:：시]\s*(\d{1,2})?", text)
+    if match:
+        hour = int(match[1])
+        minute = int(match[2]) if match[2] else (30 if "반" in text else 0)
+    else:
+        digits = re.findall(r"\d+", text)
+        if len(digits) != 1 or len(digits[0]) > 4:
+            return None
+        hour, minute = (int(digits[0]), 0) if len(digits[0]) <= 2 else (int(digits[0][:-2]), int(digits[0][-2:]))
+    if afternoon and hour < 12:
+        hour += 12
+    if morning and hour == 12:
+        hour = 0
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        return None
+    return f"{hour:02d}:{minute:02d}"
+
+
+def parse_man(value):
+    """만원 단위 금액. 40000·'40000'·'4억'·'4억 5천'·'1,000만원'·'700만' → 정수. 읽지 못하면 받은 값 그대로."""
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return round(value) if math.isfinite(value) else value
+    text = re.sub(r"[\s,]", "", str(value)).replace("원", "")
+    if text.lower() in BLANKS:
+        return None
+    if re.fullmatch(r"\d+(?:\.\d+)?", text):
+        return round(float(text))
+    number = r"(\d+(?:\.\d+)?)"
+    match = re.fullmatch(rf"(?:{number}억)?(?:{number}천)?(?:{number}백)?{number}?만?", text)
+    if not match or not any(match.groups()):
+        return value
+    eok, thousand, hundred, rest = (float(group) if group else 0.0 for group in match.groups())
+    return round(eok * 10000 + thousand * 1000 + hundred * 100 + rest)
+
+
+def parse_days(value) -> int | None:
+    """'주 3회'·'매일(평일)'·3 → 1~7. 읽지 못하면 None(주 5회로 본다)."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        count = round(value) if math.isfinite(value) else None
+    else:
+        text = str(value).replace(" ", "")
+        if text.lower() in BLANKS:
+            return None
+        digits = re.search(r"\d+", text)
+        if digits and "월" in text:
+            count = 1  # '월 2회'는 주 1회 이하다
+        elif digits:
+            count = int(digits[0])
+        elif "매일" in text or "평일" in text:
+            count = 5
+        else:
+            count = None
+    if count is None or count < 1:
+        return None
+    return min(count, 7)
+
+
+def parse_minutes(value) -> int | None:
+    """'50분'·'1시간 30분'·50 → 분. '없음'·0·읽지 못한 값은 None(상한을 말하지 않은 것)."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        minutes = value if math.isfinite(value) else None
+    else:
+        text = str(value).replace(" ", "")
+        if text.lower() in BLANKS or any(word in text for word in ("없", "무관", "상관")):
+            return None
+        hours, mins = re.search(r"(\d+(?:\.\d+)?)시간", text), re.search(r"(\d+)분", text)
+        if hours or mins:
+            minutes = (float(hours[1]) * 60 if hours else 0) + (int(mins[1]) if mins else 0)
+            if hours and not mins and "반" in text:
+                minutes += 30
+        else:
+            digits = re.search(r"\d+", text)
+            minutes = int(digits[0]) if digits else None
+    if minutes is None or minutes <= 0:
+        return None
+    return round(minutes)
+
+
+def parse_date(value):
+    """date·'2026-12-07'·'2026.12.7'·'2026-12-07T09:00' → date. 읽지 못하면 None."""
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    match = re.search(r"(\d{4})\D{1,2}(\d{1,2})\D{1,2}(\d{1,2})", str(value))
+    if not match:
+        return None
+    try:
+        return date(int(match[1]), int(match[2]), int(match[3]))
+    except ValueError:
+        return None
+
+
+def household_alias(value) -> str | None:
+    """'신혼부부'·'예비부부' → 신혼, '1인가구'·'자취' → 1인, '자녀 있는 가족' → 가족. 모르면 None(서버가 추정)."""
+    if is_blank(value):
+        return None
+    text = str(value).replace(" ", "")
+    if text in DEFAULT_AREA:
+        return text
+    no_kids = re.search(r"(자녀|아이|애)[가는도]?없", text)
+    if not no_kids and any(word in text for word in ("가족", "자녀", "아이", "육아", "학부모")):
+        return "가족"
+    if any(word in text for word in ("신혼", "예비", "부부", "맞벌이", "커플", "2인", "두명", "둘")):
+        return "신혼"
+    if any(word in text for word in ("1인", "혼자", "자취", "싱글", "학생", "독신", "한명", "single")):
+        return "1인"
+    return None
+
+
+def kind_alias(value) -> str:
+    text = str(value).replace(" ", "").lower()
+    if text in ("직장", "학교", "기타"):
+        return text
+    if any(word in text for word in ("학교", "대학", "학원", "캠퍼스", "유치원", "어린이집", "school")):
+        return "학교"
+    if any(word in text for word in ("직장", "회사", "알바", "아르바이트", "인턴", "근무", "사무실", "출근", "일터",
+                                     "work", "office")):
+        return "직장"
+    return "기타"
+
+
+def stage_alias(value) -> str | None:
+    if is_blank(value):
+        return None
+    text = str(value).replace(" ", "")
+    if any(word in text for word in ("영유아", "영아", "유아", "아기", "어린이집", "유치원", "미취학")):
+        return "영유아"
+    if "초" in text:
+        return "초등"
+    if any(word in text for word in ("중", "고", "청소년")):
+        return "중고등"
+    return None
+
+
+def house_type_aliases(value, notes: list[str]):
+    """'빌라'·'원룸'·['아파트', '아파트'] → 서버가 아는 유형 목록(중복 없음). 모르는 말은 빼고 가정에 적는다."""
+    if is_blank(value):
+        return None
+    raw = re.split(r"[,/·+]|\s+", value) if isinstance(value, str) else value
+    if not isinstance(raw, (list, tuple)):
+        return value
+    found, unknown = [], []
+    for item in raw:
+        text = str(item).replace(" ", "")
+        if not text or text.lower() in BLANKS:
+            continue
+        if text in HOUSE_TYPES:
+            picked = [text]
+        elif "아파트" in text:
+            picked = ["아파트"]
+        elif "오피스텔" in text:
+            picked = ["오피스텔"]
+        elif any(word in text for word in ("빌라", "연립", "다세대")):
+            picked = ["연립다세대"]
+        elif any(word in text for word in ("단독", "다가구", "주택")):
+            picked = ["단독다가구"]
+        elif any(word in text for word in ("원룸", "투룸", "쓰리룸", "자취방", "방")):
+            picked = ROOM_TYPES
+        else:
+            unknown.append(str(item))
+            continue
+        found += [kind for kind in picked if kind not in found]
+    if unknown:
+        notes.append(f"주택 유형 {', '.join(repr(u) for u in unknown)}{josa(unknown[-1], '은', '는')} "
+                     "알 수 없는 유형이라 뺐어요.")
+    return found or None
+
+
+def priority_alias(value) -> str:
+    """'' → both, '서로 비슷하게' → fair, '남편 쪽 가깝게'·'favor: 남편' → favor:남편."""
+    if is_blank(value):
+        return "both"
+    text = str(value).strip()
+    lowered = text.lower().replace(" ", "")
+    if lowered in ("both", "all") or "모두" in lowered or "상한" in lowered:
+        return "both"
+    if lowered in ("fair", "balance", "balanced") or any(word in lowered for word in ("비슷", "공평", "균형")):
+        return "fair"
+    match = re.match(r"\s*favor\s*[:：]\s*(.*)", text, flags=re.IGNORECASE)
+    target = match[1] if match else re.sub(r"\s*(쪽|쪽이|쪽을|을|를)?\s*(더\s*)?(가깝게|가까이|우선|먼저|위주).*$", "", text)
+    target = target.strip().strip("<>'\"")
+    return f"favor:{target}" if target else "both"
+
+
+def usable_places(value) -> list:
+    """장소 이름이 빈 칸인 항목을 뺀 자주 가는 곳 목록. 양식의 '자주 가는 곳 2'를 비워 둔 경우다."""
+    if isinstance(value, dict):
+        value = [value]
+    if not isinstance(value, (list, tuple)):
+        return []
+    return [place for place in value
+            if not (place is None or (isinstance(place, dict) and is_blank(place.get("query"))))]
+
+
+LEAVE_ALIASES = ("끝나는시각", "끝나는시간", "퇴근시각", "퇴근시간", "하교시각", "하교시간", "leave_by", "leave_at", "end_time")
+
+
+def clean_place(data: dict, notes: list[str]) -> dict:
+    if "leave_time" not in data:  # 양식의 '끝나는 시각'을 읽은 모델이 다른 이름으로 보낸 경우
+        for key in list(data):
+            if str(key).replace(" ", "").lower() in LEAVE_ALIASES:
+                data = {**data, "leave_time": data[key]}
+                break
+    data = {key: value for key, value in data.items() if key in HomeWorkplace.model_fields}
+    if isinstance(data.get("query"), str):
+        data["query"] = " ".join(data["query"].split())
+    label = data.get("label")
+    if "label" in data:
+        data["label"] = "" if is_blank(label) else str(label).strip()[:30]
+    if "kind" in data:
+        if is_blank(data["kind"]):
+            del data["kind"]
+        else:
+            data["kind"] = kind_alias(data["kind"])
+    if "days_per_week" in data:
+        data["days_per_week"] = parse_days(data["days_per_week"])
+    if "arrive_by" in data:
+        given = data["arrive_by"]
+        data["arrive_by"] = None if is_blank(given) else parse_time(given)
+        if data["arrive_by"] is None and not is_blank(given):
+            notes.append(f"도착 시각 '{given}'{josa(str(given), '을', '를')} 읽지 못했어요.")
+    if "leave_time" in data:
+        given = data["leave_time"]
+        data["leave_time"] = None if is_blank(given) else parse_time(given)
+        if data["leave_time"] is None and not is_blank(given):
+            notes.append(f"끝나는 시각 '{given}'{josa(str(given), '을', '를')} 읽지 못했어요.")
+    if "max_min" in data:
+        given = data["max_min"]
+        minutes = parse_minutes(given)
+        if minutes is None and isinstance(given, str) and not is_blank(given) and not re.search(r"없|무관|상관", given):
+            notes.append(f"최대 통근 '{given}'{josa(given, '을', '를')} 읽지 못했어요.")
+        if minutes is not None and not 5 <= minutes <= 180:
+            bounded = max(5, min(180, minutes))
+            notes.append(f"최대 통근 {minutes}분은 {bounded}분으로 봤어요(5∼180분만 받아요).")
+            minutes = bounded
+        data["max_min"] = minutes
+    return data
+
+
+def clean_conditions(data: dict, notes: list[str]) -> dict:
+    data = {key: value for key, value in data.items() if key in HomeConditions.model_fields}
+    if "workplaces" in data:
+        places = usable_places(data["workplaces"])
+        if len(places) > MAX_PLACES:
+            def days(place):
+                raw = place.get("days_per_week") if isinstance(place, dict) else getattr(place, "days_per_week", None)
+                return parse_days(raw) or 5
+            def name(place):
+                return place.get("query") if isinstance(place, dict) else getattr(place, "query", "")
+            keep = sorted(sorted(range(len(places)), key=lambda i: (-days(places[i]), i))[:MAX_PLACES])
+            dropped = [name(place) for i, place in enumerate(places) if i not in keep]
+            notes.append(f"자주 가는 곳은 {MAX_PLACES}곳까지 비교해요. 주 횟수가 많은 {MAX_PLACES}곳만 쓰고 뺀 장소: "
+                         + ", ".join(str(d) for d in dropped))
+            places = [places[i] for i in keep]
+        data["workplaces"] = places
+    if "deal" in data:
+        deal = str(data["deal"]).replace(" ", "") if not is_blank(data["deal"]) else ""
+        if not deal:
+            del data["deal"]
+        elif "매매" in deal or "매수" in deal:
+            raise ValueError("매매는 지원하지 않아요. 전세나 월세로 적어 주세요.")
+        elif "전월세" in deal:
+            del data["deal"]  # 둘 중 무엇인지 말하지 않은 것이다
+        elif "월세" in deal or "반전세" in deal:
+            data["deal"] = "월세"
+        elif "전세" in deal:
+            data["deal"] = "전세"
+    for key, name, limit in (("deposit_max_man", "보증금", 1000000), ("rent_max_man", "월세", 10000),
+                             ("assets_man", "모아 둔 돈", 1000000)):
+        if key not in data:
+            continue
+        amount = parse_man(data[key])
+        if isinstance(amount, int) and amount > limit and amount % 10000 == 0:
+            # 400000000처럼 원 단위로 온 값이다. 만원으로 읽으면 상한을 넘으므로 원으로 본다.
+            notes.append(f"{name} {amount:,}은 원 단위로 보고 {amount // 10000:,}만원으로 읽었어요.")
+            amount //= 10000
+        data[key] = amount
+    if "house_types" in data:
+        data["house_types"] = house_type_aliases(data["house_types"], notes)
+    if "priority" in data:
+        data["priority"] = priority_alias(data["priority"])
+    if "household" in data:
+        data["household"] = household_alias(data["household"])
+    if "family" in data:
+        family = data["family"]
+        if isinstance(family, str):
+            family = None if is_blank(family) else {"stage": family, "kids": family[:30]}
+        if isinstance(family, dict):
+            family = {key: value for key, value in family.items() if key in Family.model_fields}
+            if "stage" in family:
+                family["stage"] = stage_alias(family["stage"])
+            if "kids" in family:
+                family["kids"] = None if is_blank(family["kids"]) else str(family["kids"])[:30]
+            if not any(family.values()):
+                family = None
+        data["family"] = family
+    if "arrival_date" in data and data["arrival_date"] is not None:
+        given = data["arrival_date"]
+        data["arrival_date"] = None if is_blank(given) else parse_date(given)
+        if data["arrival_date"] is None and not is_blank(given):
+            notes.append(f"기준 날짜 '{given}'{josa(str(given), '을', '를')} 읽지 못해 다음 평일로 봤어요.")
+    if "region_queries" in data:
+        regions = data["region_queries"]
+        if isinstance(regions, str):
+            regions = re.split(r"[,/]", regions)
+        if isinstance(regions, (list, tuple)):
+            regions = [" ".join(str(r).split()) for r in regions if not is_blank(r) and len(str(r).strip()) >= 2][:12]
+            regions = regions or None
+        data["region_queries"] = regions
+    if "top_k" in data:
+        digits = re.search(r"\d+", str(data["top_k"]))
+        if digits and not isinstance(data["top_k"], bool):
+            data["top_k"] = max(1, min(8, int(digits[0])))
+        else:
+            del data["top_k"]
+    return data
+
+
+def pyeong_to_m2(pyeong) -> float:
+    """평 × 3.3을 반올림(.5는 올림). 5평 = 17㎡, 24평 = 79㎡."""
+    return float(math.floor(float(pyeong) * 3.3 + 0.5))
+
+
+def area_values(value):
+    """'59㎡'·'24평'·'50~70' → 숫자 목록. 평은 3.3을 곱해 반올림한다(지시문과 같은 규칙)."""
+    def number(item):
+        if isinstance(item, str):
+            found = re.search(r"\d+(?:\.\d+)?", item.replace(",", ""))
+            if not found:
+                return item
+            return pyeong_to_m2(found[0]) if "평" in item else float(found[0])
+        return item
+    if isinstance(value, str):
+        if value.strip().lower() in BLANKS:
+            return None
+        found = re.findall(r"\d+(?:\.\d+)?", value.replace(",", ""))
+        return [pyeong_to_m2(n) if "평" in value else float(n) for n in found] or value
+    if isinstance(value, (list, tuple)):
+        return [number(item) for item in value]
+    return value
 
 
 class HomeWorkplace(StrictModel):
-    query: str = Field(min_length=2, max_length=150)
-    label: str = Field(default="", max_length=30)
-    arrive_by: str = Field(default="08:30", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
-    max_min: int = Field(default=60, ge=5, le=180)
+    """자주 가는 곳 1곳. 이름은 호환을 위해 workplaces로 두지만 직장·학교·기타를 모두 받는다."""
+    query: str = Field(min_length=2, max_length=150,
+                       description="회사·학교·역 이름이나 주소. 사용자가 쓴 그대로 넣고 지어내지 않음. 장소 앞에 지역을 말했으면(대전 정부청사역) 지역 이름을 빼지 말고 그대로 넣습니다")
+    # 빌더는 빈 칸을 null로 보내기도 한다. null과 ""는 모두 '호칭을 말하지 않음'이다.
+    label: str | None = Field(default="", max_length=30,
+                              description="누가 가는 곳인지(남편, 아내, 나, 본가 등). 말하지 않았으면 비움. "
+                                          "priority를 favor:<label>로 쓰려면 그 곳에 꼭 넣음")
+    kind: Literal["직장", "학교", "기타"] = Field(default="직장", description="직장(알바 포함)·학교(대학 포함)·기타(본가, 병원 등)")
+    days_per_week: int | None = Field(default=None, ge=1, le=7,
+        description="주 몇 번 가는지. 순위에 가중치로 쓰고, 2회 이하면 상한을 넘어도 후보에서 빼지 않음(max_min을 직접 주면 지킴)")
+    # 빌더는 빈 칸도 스키마 기본값을 채워 보내므로, '말하지 않음'은 기본값 대신 None으로 받는다.
+    # 스키마에 pattern을 두지 않는다. "9:00"처럼 온 값은 서버가 "09:00"으로 고쳐 읽는다.
+    arrive_by: str | None = Field(default=None, description="도착 시각 HH:MM(24시간, 예: 09:00). 비우면 08:30")
+    max_min: int | None = Field(default=None, ge=5, le=180,
+                                description="편도 상한(분). 사용자가 말했을 때만. 비우면 60분, 주 2회 이하면 상한 없음")
+    leave_time: str | None = Field(
+        default=None, description="그곳에서 끝나는 시각 HH:MM(24시간, 예: 22:00). 사용자가 말했을 때만. "
+                                  "있으면 최종 동네에서 그 시각에 출발하는 귀가 시간을 따로 잼(판정에는 쓰지 않음)")
+    _notes: list[str] = PrivateAttr(default_factory=list)
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def read_leniently(cls, data: Any, handler):
+        notes: list[str] = []
+        if isinstance(data, dict):
+            data = clean_place(data, notes)
+        place = handler(data)
+        place.label = place.label or ""
+        if notes:
+            place._notes = [*place._notes, *notes]
+        return place
+
+    @property
+    def weight(self) -> int:
+        return self.days_per_week or 5
+
+    @computed_field
+    @property
+    def hard_limit(self) -> bool:
+        """상한을 넘으면 탈락시키는 곳인지. 상한을 직접 말했거나 주 3회 이상(또는 미입력)이면 그렇다."""
+        return self.max_min is not None or self.weight > SOFT_DAYS
 
 
 class Family(StrictModel):
-    kids: str | None = Field(default=None, max_length=30)
+    kids: str | None = Field(default=None, max_length=30, description="자녀 수나 나이를 사용자가 말한 그대로(선택)")
+    stage: Literal["영유아", "초등", "중고등"] | None = Field(
+        default=None, description="아이 시기. 영유아=어린이집·소아과, 초등=초등학교·학원·소아과, 중고등=중학교·학원")
 
 
 class HomeConditions(StrictModel):
-    workplaces: list[HomeWorkplace] = Field(min_length=1, max_length=2)
-    deal: Literal["전세", "월세"] = "전세"
-    deposit_max_man: int | None = Field(default=None, ge=0, le=1000000)
-    rent_max_man: int | None = Field(default=None, ge=0, le=10000)
+    # 스키마의 상한은 8이지만 4곳 이상 오면 주 횟수가 많은 3곳만 쓴다(오류로 끝내지 않는다).
+    workplaces: list[HomeWorkplace] = Field(min_length=1, max_length=8,
+        description="자주 가는 곳 1~3곳(직장·학교·기타). 4곳 이상 보내면 서버가 주 횟수가 많은 3곳만 쓰고 뺀 곳을 보고서에 적음")
+    deal: Literal["전세", "월세"] = Field(default="전세", description="전세 또는 월세. 매매는 지원하지 않음")
+    deposit_max_man: int | None = Field(default=None, ge=0, le=1000000,
+        description="보증금 상한. 만원 단위 정수(4억 = 40000, 2천만 = 2000). 전세는 전세 보증금, 월세는 월세 보증금. "
+                    "사용자가 말했을 때만 넣음")
+    rent_max_man: int | None = Field(default=None, ge=0, le=10000,
+        description="월세 상한. 만원 단위 정수(60만 = 60). deal이 월세이고 사용자가 말했을 때만 넣음")
     assets_man: int | None = Field(default=None, ge=0, le=1000000,
-                                   description="보증금에 먼저 쓸 모아 둔 돈(만원). 월 부담 계산에만 쓰고 외부로 보내지 않음")
-    area_m2: tuple[float, float] | None = None
-    house_types: list[HouseType] = Field(default_factory=lambda: ["아파트"], min_length=1, max_length=3)
-    priority: str = "both"
-    family: Family | None = None
-    arrival_date: date | None = None
-    region_queries: list[str] | None = Field(default=None, min_length=1, max_length=12)
-    top_k: int = Field(default=5, ge=1, le=8)
+                                   description="보증금에 먼저 쓸 모아 둔 돈(만원). 사용자가 스스로 말했을 때만. "
+                                               "월 부담 계산에만 쓰고 외부로 보내지 않음")
+    # 빌더(Langflow)는 '숫자 또는 목록' 같은 anyOf 스키마를 목록으로만 받아들여서 스키마는 목록 하나로 둔다.
+    area_m2: list[float] | None = Field(
+        default=None, min_length=1, max_length=2,
+        description="전용면적 ㎡ 목록. [59]처럼 하나면 ±5㎡ 범위로 찾고, [최소, 최대]로도 줄 수 있음. "
+                    "평은 3.3을 곱해 반올림(24평 = 79). 말하지 않았으면 넣지 않음")
+    house_types: list[HouseType] | None = Field(
+        default=None, min_length=1, max_length=4,
+        description="주택 유형. 빌라 = 연립다세대, 단독주택·다가구 = 단독다가구, 원룸·투룸 = 오피스텔+연립다세대+단독다가구. "
+                    "비우면 1인은 오피스텔·연립다세대·단독다가구, 그 외는 아파트")
+    priority: str = Field(default="both",
+        description="통근 기준. both = 모두 상한 안(기본), fair = 서로 비슷하게, "
+                    "favor:<label> = 그 호칭의 곳을 가깝게(예: favor:아내, 그 곳의 label과 같은 글자). 말하지 않았으면 넣지 않음")
+    family: Family | None = Field(default=None, description="자녀를 직접 말했을 때만. 신혼부부라고 자녀가 있다고 가정하지 않음")
+    household: Literal["1인", "신혼", "가족"] | None = Field(
+        default=None, description="1인=1인가구(교육 인프라 제외), 신혼=신혼·예비부부(어린이집·학원·초등학교·소아과), "
+                                  "가족=자녀 있는 가족(family.stage에 맞춰 교육 인프라 선택). "
+                                  "비우면 자녀 정보가 있으면 가족, 자주 가는 곳 2곳 이상은 신혼, 1곳은 1인으로 본다")
+    arrival_date: date | None = Field(default=None,
+        description="통근을 계산할 평일 날짜(YYYY-MM-DD). 사용자가 날짜를 직접 말했을 때만 넣음. 비우면 다음 평일")
+    region_queries: list[str] | None = Field(default=None, min_length=1, max_length=12,
+        description="찾을 지역을 사용자가 직접 정했을 때만 넣음(예: [\"서울 성동구\"]). 비우면 자주 가는 곳 주변에서 찾음")
+    top_k: int = Field(default=5, ge=1, le=8, description="보여 줄 동네 수. 사용자가 직접 말했을 때만 넣음(기본 5)")
+    _notes: list[str] = PrivateAttr(default_factory=list)
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def read_leniently(cls, data: Any, handler):
+        notes: list[str] = []
+        if isinstance(data, dict):
+            data = clean_conditions(data, notes)
+        conditions = handler(data)
+        if notes:
+            conditions._notes = [*notes, *conditions._notes]
+        return conditions
+
+    @field_validator("area_m2", mode="before")
+    @classmethod
+    def widen_single_area(cls, value):
+        """'59㎡ 정도'처럼 한 값만 오면 ±5㎡로 넓힌다. 최소=최대도 같은 뜻으로 본다. 최소·최대가 뒤집혀 오면 바로 놓는다."""
+        value = area_values(value)
+        numbers = (int, float)
+        if isinstance(value, numbers) and not isinstance(value, bool):
+            center = float(value)
+        elif isinstance(value, (list, tuple)) and len(value) == 1 and isinstance(value[0], numbers):
+            center = float(value[0])
+        elif (isinstance(value, (list, tuple)) and len(value) == 2
+              and all(isinstance(v, numbers) and not isinstance(v, bool) for v in value)):
+            if float(value[0]) != float(value[1]):
+                return sorted(float(v) for v in value)
+            center = float(value[0])
+        else:
+            return value
+        return [max(1.0, center - AREA_SPREAD_M2), center + AREA_SPREAD_M2]
 
     @model_validator(mode="after")
     def validate_conditions(self):
+        notes: list[str] = []
+        given_labels = [w.label.strip() for w in self.workplaces]
         for index, workplace in enumerate(self.workplaces, 1):
-            if not workplace.label.strip():
-                workplace.label = f"직장{index}"
+            workplace.label = workplace.label.strip()
+            if not workplace.label:
+                same_kind = [w for w in self.workplaces[:index] if w.kind == workplace.kind]
+                workplace.label = f"{workplace.kind}{len(same_kind)}"
+        # 학교도 알바도 '본인'이 가는 것처럼 호칭이 겹치면 오류 대신 종류를 붙여 구분한다(본인·학교, 본인·직장).
         labels = [w.label for w in self.workplaces]
-        if len(set(labels)) != len(labels):
-            raise ValueError("직장 label은 서로 달라야 합니다.")
-        if self.priority not in {"both", "fair"} and self.priority not in {f"favor:{label}" for label in labels}:
-            raise ValueError("priority는 both, fair 또는 favor:<직장 label>이어야 합니다.")
-        if len(set(self.house_types)) != len(self.house_types):
-            raise ValueError("house_types를 중복 입력하지 마세요.")
+        for workplace in self.workplaces:
+            if labels.count(workplace.label) > 1:
+                workplace.label = f"{workplace.label}·{workplace.kind}"
+        labels = [w.label for w in self.workplaces]
+        for index, workplace in enumerate(self.workplaces, 1):
+            if labels.count(workplace.label) > 1:
+                workplace.label = f"{workplace.label}{index}"
+        self.priority = self._resolve_priority(given_labels, notes)
+        if self.house_types:
+            self.house_types = list(dict.fromkeys(self.house_types))
         if self.area_m2 and not (0 < self.area_m2[0] <= self.area_m2[1] <= 1000):
-            raise ValueError("면적은 0보다 큰 최소값과 그 이상의 최대값으로 입력하세요.")
-        if self.arrival_date and self.arrival_date.weekday() >= 5:
-            raise ValueError("출근 검증 날짜는 평일로 입력하세요.")
+            raise ValueError("면적은 0보다 크고 1000㎡ 이하인 값으로 적어 주세요.")
+        if notes:
+            self._notes = [*self._notes, *notes]
         return self
+
+    def _resolve_priority(self, given_labels: list[str], notes: list[str]) -> str:
+        """favor:<호칭>을 실제 장소에 잇는다. 호칭이 겹쳐 서버가 이름을 바꾼 경우(나 → 나·학교)와
+        호칭 대신 종류·장소 이름을 쓴 경우를 받아 주고, 끝내 못 찾으면 both로 바꾸고 가정에 적는다."""
+        priority = priority_alias(self.priority)
+        if priority in ("both", "fair"):
+            return priority
+        target = priority.split(":", 1)[1]
+        places = self.workplaces
+        if target in [w.label for w in places]:
+            return f"favor:{target}"
+        squeezed = target.replace(" ", "")
+        rules = (
+            lambda i, w: given_labels[i] == target,                       # 이름을 바꾸기 전 호칭
+            lambda i, w: target in w.label.split("·"),                     # 나·학교의 '학교'
+            lambda i, w: bool(given_labels[i]) and given_labels[i] in target,  # '아내 직장'처럼 호칭에 말을 덧붙임
+            lambda i, w: kind_alias(target) == w.kind and (target == "기타" or w.kind != "기타"),  # 종류로 가리킴
+            lambda i, w: squeezed in w.query.replace(" ", "") or w.query.replace(" ", "") in squeezed,  # 장소 이름
+        )
+        for rule in rules:
+            matched = [w for i, w in enumerate(places) if rule(i, w)]
+            if not matched:
+                continue
+            pick = max(matched, key=lambda w: w.weight)  # 같은 횟수면 먼저 적은 곳
+            if len(matched) > 1:
+                notes.append(f"'{target} 쪽 가깝게'에 해당하는 곳이 여러 곳이라 주 횟수가 많은 {pick.label}({pick.query}) "
+                             "기준으로 봤어요.")
+            return f"favor:{pick.label}"
+        notes.append(f"'{target} 쪽 가깝게'의 '{target}'{josa(target, '이', '가')} 어느 곳인지 알 수 없어 "
+                     "'모두 상한 안' 기준으로 봤어요. 자주 가는 곳의 '누가' 칸과 같은 이름으로 적어 주세요.")
+        return "both"
+
+    @property
+    def budget_given(self) -> bool:
+        return self.deposit_max_man is not None or self.rent_max_man is not None
 
     def normalized(self, now: datetime | None = None):
         now = now or datetime.now(KST)
         now = now.astimezone(KST)
-        assumptions = []
+        assumptions = list(self._notes)
+        household = self.household
+        has_kids = bool(self.family and (self.family.kids or self.family.stage))
+        if household is None:
+            if has_kids:
+                household = "가족"
+                assumptions.append("자녀 정보가 있어 자녀 있는 가족으로 보고 교육 인프라를 확인했습니다.")
+            elif len(self.workplaces) >= 2:
+                household = "신혼"
+                assumptions.append("자주 가는 곳이 2곳 이상이라 신혼·맞벌이 가구로 보고 교육 인프라"
+                                   "(어린이집·학원·초등학교·소아과)까지 확인했습니다.")
+            else:
+                household = "1인"
+                assumptions.append("자주 가는 곳이 1곳이라 1인가구로 보고 생활 편의 인프라(편의점·약국)를 확인했습니다.")
+        elif household == "가족" and not (self.family and self.family.stage):
+            assumptions.append("아이 시기를 몰라 어린이집·학원·초등학교·소아과를 모두 확인했습니다.")
+        house_types = self.house_types
+        if house_types is None:
+            # 1인 원룸 계약은 다가구가 가장 많다(2026.09~11 광진구 월세 신규: 다가구 1,702·빌라 566·오피스텔 325건).
+            house_types = list(ROOM_TYPES) if household == "1인" else ["아파트"]
+            assumptions.append(f"주택 유형은 {'·'.join(house_types)}로 찾았습니다.")
+        if "단독다가구" in house_types:
+            if household == "1인":
+                assumptions.append("단독·다가구는 국토부 자료에 면적이 없어 크기로 거르지 않고 동네 시세에 함께 넣었습니다.")
+            else:
+                assumptions.append("단독·다가구는 국토부 자료에 면적이 없어 방 크기를 알 수 없으므로 예산 판단에서 뺐어요.")
         area = self.area_m2
         if area is None:
-            area = (15, 35) if self.house_types == ["오피스텔"] else (55, 62)
-            assumptions.append(f"전용면적 {area[0]}~{area[1]}㎡를 가정했습니다.")
-        deposit = self.deposit_max_man
-        if deposit is None:
-            deposit = 40000 if self.deal == "전세" else 2000
-            assumptions.append(f"보증금 상한 {deposit:,}만원을 가정했습니다.")
-        rent = self.rent_max_man
-        if self.deal == "월세" and rent is None:
-            rent = 60
-            assumptions.append("월세 상한 60만원(관리비 미포함)을 가정했습니다.")
+            area = DEFAULT_AREA[household]
+            assumptions.append(f"{household} 가구 기준으로 전용면적 {span(f'{area[0]:g}', f'{area[1]:g}')}㎡를 찾았습니다.")
+        # 예산은 지어내지 않는다. 말하지 않은 쪽은 거르지 않고, 시세는 참고로만 보여 준다.
+        deposit, rent = self.deposit_max_man, self.rent_max_man
+        if deposit is None and rent is None:
+            assumptions.append("예산을 적지 않아 예산으로 거르지 않고 통근 기준으로 골랐습니다. 시세는 참고로 보여 드려요.")
+        elif self.deal == "월세" and rent is None:
+            assumptions.append("월세 상한을 적지 않아 보증금으로만 걸렀습니다.")
+        elif self.deal == "월세" and deposit is None:
+            assumptions.append("보증금 상한을 적지 않아 월세로만 걸렀습니다.")
+        places = []
+        for workplace in self.workplaces:
+            assumptions += [f"{workplace.label}: {note}" for note in workplace._notes]
+            update = {}
+            if workplace.arrive_by is None:
+                update["arrive_by"] = "08:30"
+                assumptions.append(f"{workplace.label}: 08:30 도착을 가정했습니다.")
+            if not workplace.hard_limit:
+                assumptions.append(f"{workplace.label}: 주 {workplace.weight}회라 상한 없이 통근 시간만 비교했습니다.")
+            elif workplace.max_min is None:
+                update["max_min"] = 60
+                assumptions.append(f"{workplace.label}: 편도 상한 60분을 가정했습니다.")
+            places.append(workplace.model_copy(update=update))
+
+        def arrival_times(day: date) -> list[datetime]:
+            return [datetime(day.year, day.month, day.day, *map(int, w.arrive_by.split(":")), tzinfo=KST)
+                    for w in places]
+
+        next_weekday = now.date() + timedelta(days=1)
+        while next_weekday.weekday() >= 5:
+            next_weekday += timedelta(days=1)
         target = self.arrival_date
         if target is None:
-            target = now.date() + timedelta(days=1)
-            while target.weekday() >= 5:
-                target += timedelta(days=1)
-            assumptions.append(f"출근 날짜는 다음 평일 {target.isoformat()}입니다. 공휴일 여부는 확인하지 않았습니다.")
-        arrivals = []
-        for workplace in self.workplaces:
-            if "arrive_by" not in workplace.model_fields_set:
-                assumptions.append(f"{workplace.label}: 08:30 도착을 가정했습니다.")
-            if "max_min" not in workplace.model_fields_set:
-                assumptions.append(f"{workplace.label}: 편도 상한 60분을 가정했습니다.")
-            hour, minute = map(int, workplace.arrive_by.split(":"))
-            arrival = datetime(target.year, target.month, target.day, hour, minute, tzinfo=KST)
-            if arrival <= now:
-                raise ValueError("출근 도착 시각은 현재보다 미래여야 합니다.")
-            if arrival > now + timedelta(days=7):
-                raise ValueError("출근 날짜는 향후 7일 이내로 입력하세요.")
-            arrivals.append(arrival.isoformat())
-        result = self.model_copy(update={"area_m2": area, "deposit_max_man": deposit, "rent_max_man": rent,
-                                         "arrival_date": target})
+            target = next_weekday
+            assumptions.append(f"기준 날짜는 다음 평일 {target.isoformat()}이에요. 공휴일인지는 확인하지 않았어요.")
+        else:
+            # 에이전트는 오늘 날짜를 모른다. 쓸 수 없는 날짜는 오류로 끝내지 않고 다음 평일로 바꿔 계산한다.
+            times = arrival_times(target)
+            if target.weekday() >= 5:
+                reason = "주말이라"
+            elif min(times) <= now:
+                reason = "이미 지난 날짜라"
+            elif max(times) > now + timedelta(days=7):
+                reason = "7일보다 먼 날짜라 대중교통 시간표를 확인할 수 없어"
+            else:
+                reason = None
+            if reason:
+                assumptions.append(f"기준 날짜 {target.isoformat()}{josa(target.isoformat(), '은', '는')} {reason} "
+                                   f"다음 평일 {next_weekday.isoformat()}로 계산했어요. 공휴일인지는 확인하지 않았어요.")
+                target = next_weekday
+        arrivals = [arrival.isoformat() for arrival in arrival_times(target)]
+        result = self.model_copy(update={"workplaces": places, "house_types": house_types, "area_m2": area,
+                                         "deposit_max_man": deposit, "rent_max_man": rent,
+                                         "arrival_date": target, "household": household})
         return result, assumptions, arrivals
+
+
+# ---------------------------------------------------------------------------
+# 검증 오류를 사람이 읽는 글로
+# ---------------------------------------------------------------------------
+FIELD_NAMES = {"workplaces": "자주 가는 곳", "query": "장소 이름", "label": "누가", "kind": "종류",
+               "days_per_week": "주 몇 회", "arrive_by": "도착 시각", "max_min": "최대 통근", "deal": "거래",
+               "deposit_max_man": "보증금(예산)", "rent_max_man": "월세", "assets_man": "모아 둔 돈", "area_m2": "크기",
+               "house_types": "주택 유형", "priority": "통근 기준", "family": "아이 정보", "stage": "아이 시기",
+               "kids": "자녀", "household": "가구", "arrival_date": "기준 날짜", "leave_time": "끝나는 시각", "region_queries": "찾을 지역",
+               "top_k": "보여 줄 동네 수"}
+
+
+def field_name(loc: tuple) -> str:
+    parts = []
+    for index, part in enumerate(loc):
+        if isinstance(part, int):
+            if index and loc[index - 1] == "workplaces":
+                parts[-1] = f"자주 가는 곳 {part + 1}"
+            continue
+        parts.append(FIELD_NAMES.get(part, str(part)))
+    return "의 ".join(parts) or "조건 전체"
+
+
+def error_message(item: dict) -> str:
+    kind, context = item.get("type", ""), item.get("ctx") or {}
+    if kind == "missing":
+        return "값이 필요해요."
+    if kind == "value_error":
+        return str(context.get("error") or item.get("msg") or "값을 읽지 못했어요.")
+    if kind in ("string_too_short", "too_short"):
+        return ("1곳 이상 적어 주세요." if kind == "too_short" else f"{context.get('min_length', 2)}자 이상으로 적어 주세요.")
+    if kind in ("string_too_long", "too_long"):
+        limit = context.get("max_length")
+        return f"너무 길어요({limit}{'개' if kind == 'too_long' else '자'}까지)."
+    if kind in ("greater_than_equal", "greater_than"):
+        return f"{context.get('ge', context.get('gt'))} 이상이어야 해요."
+    if kind in ("less_than_equal", "less_than"):
+        return f"{context.get('le', context.get('lt'))} 이하여야 해요."
+    if kind == "literal_error":
+        return f"{context.get('expected', '정해진 값')} 중 하나여야 해요."
+    if kind.startswith(("int_", "float_")):
+        return "숫자로 적어 주세요."
+    if kind.startswith("string_"):
+        return "글자로 적어 주세요."
+    if kind.startswith(("date_", "datetime_")):
+        return "YYYY-MM-DD 날짜로 적어 주세요."
+    if kind in ("list_type", "dict_type", "model_type", "model_attributes_type"):
+        return "형식이 맞지 않아요."
+    if kind == "extra_forbidden":
+        return "서버가 모르는 칸이에요."
+    return "값을 읽지 못했어요."
+
+
+def explain_errors(error: ValidationError) -> list[dict]:
+    """검증 오류를 '어느 칸이 왜 틀렸는지'로 바꾼다. field는 JSON 경로, name은 양식의 칸 이름이다."""
+    fields = []
+    for item in error.errors(include_url=False):
+        loc = tuple(item.get("loc") or ())
+        entry = {"field": ".".join(map(str, loc)), "name": field_name(loc), "message": error_message(item)}
+        given = item.get("input")
+        if isinstance(given, (str, int, float)) and not isinstance(given, bool) and item.get("type") != "missing":
+            entry["given"] = str(given)[:40]
+        fields.append(entry)
+    return fields
 
 
 def recent_months(now: datetime | None = None):
     today = (now or datetime.now(KST)).date()
     month = today.year * 12 + today.month - 1
     return [f"{(month - offset) // 12:04d}{(month - offset) % 12 + 1:02d}" for offset in (3, 2, 1)]
+
+
+def backfill_months(now: datetime | None = None):
+    """근거가 적은 동네를 보강할 때 더 보는 4~6개월 전 달(recent_months 바로 앞 석 달)."""
+    today = (now or datetime.now(KST)).date()
+    month = today.year * 12 + today.month - 1
+    return [f"{(month - offset) // 12:04d}{(month - offset) % 12 + 1:02d}" for offset in (6, 5, 4)]
 
 
 def parse_money(value: str | float | None) -> float | None:

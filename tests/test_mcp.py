@@ -18,7 +18,8 @@ def test_streamable_http_initialize_list_and_call():
                                json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
         assert response.status_code == 200, response.text
         tools = response.json()["result"]["tools"]
-        assert {tool["name"] for tool in tools} == {"get_server_info", "search_homes", "check_place"}
+        assert {tool["name"] for tool in tools} == {"get_server_info", "search_homes", "search_homes_text",
+                                                    "search_homes_report", "check_place"}
         response = client.post("/mcp", headers=HEADERS, json={
             "jsonrpc": "2.0", "id": 3, "method": "tools/call",
             "params": {"name": "get_server_info", "arguments": {}},

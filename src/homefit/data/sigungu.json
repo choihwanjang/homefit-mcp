@@ -1,0 +1,2522 @@
+[
+{
+"code": "11110",
+"sido": "서울특별시",
+"sigungu": "종로구",
+"lat": 37.57477,
+"lon": 126.97961,
+"area_km2": 24,
+"area_source": "어림값",
+"radius_km": 2.8
+},
+{
+"code": "11140",
+"sido": "서울특별시",
+"sigungu": "중구",
+"lat": 37.56381,
+"lon": 126.99756,
+"area_km2": 10,
+"area_source": "어림값",
+"radius_km": 1.8
+},
+{
+"code": "11170",
+"sido": "서울특별시",
+"sigungu": "용산구",
+"lat": 37.53243,
+"lon": 126.99058,
+"area_km2": 22,
+"area_source": "어림값",
+"radius_km": 2.6
+},
+{
+"code": "11200",
+"sido": "서울특별시",
+"sigungu": "성동구",
+"lat": 37.56343,
+"lon": 127.03693,
+"area_km2": 17,
+"area_source": "어림값",
+"radius_km": 2.3
+},
+{
+"code": "11215",
+"sido": "서울특별시",
+"sigungu": "광진구",
+"lat": 37.53628,
+"lon": 127.08775,
+"area_km2": 17,
+"area_source": "어림값",
+"radius_km": 2.3
+},
+{
+"code": "11230",
+"sido": "서울특별시",
+"sigungu": "동대문구",
+"lat": 37.57442,
+"lon": 127.03975,
+"area_km2": 14,
+"area_source": "어림값",
+"radius_km": 2.1
+},
+{
+"code": "11260",
+"sido": "서울특별시",
+"sigungu": "중랑구",
+"lat": 37.60654,
+"lon": 127.09282,
+"area_km2": 19,
+"area_source": "어림값",
+"radius_km": 2.5
+},
+{
+"code": "11290",
+"sido": "서울특별시",
+"sigungu": "성북구",
+"lat": 37.58936,
+"lon": 127.0167,
+"area_km2": 25,
+"area_source": "어림값",
+"radius_km": 2.8
+},
+{
+"code": "11305",
+"sido": "서울특별시",
+"sigungu": "강북구",
+"lat": 37.63713,
+"lon": 127.0242,
+"area_km2": 24,
+"area_source": "어림값",
+"radius_km": 2.8
+},
+{
+"code": "11320",
+"sido": "서울특별시",
+"sigungu": "도봉구",
+"lat": 37.66869,
+"lon": 127.04721,
+"area_km2": 21,
+"area_source": "어림값",
+"radius_km": 2.6
+},
+{
+"code": "11350",
+"sido": "서울특별시",
+"sigungu": "노원구",
+"lat": 37.65436,
+"lon": 127.05643,
+"area_km2": 35,
+"area_source": "어림값",
+"radius_km": 3.3
+},
+{
+"code": "11380",
+"sido": "서울특별시",
+"sigungu": "은평구",
+"lat": 37.60282,
+"lon": 126.92894,
+"area_km2": 30,
+"area_source": "어림값",
+"radius_km": 3.1
+},
+{
+"code": "11410",
+"sido": "서울특별시",
+"sigungu": "서대문구",
+"lat": 37.57916,
+"lon": 126.93682,
+"area_km2": 18,
+"area_source": "어림값",
+"radius_km": 2.4
+},
+{
+"code": "11440",
+"sido": "서울특별시",
+"sigungu": "마포구",
+"lat": 37.56621,
+"lon": 126.90196,
+"area_km2": 24,
+"area_source": "어림값",
+"radius_km": 2.8
+},
+{
+"code": "11470",
+"sido": "서울특별시",
+"sigungu": "양천구",
+"lat": 37.51699,
+"lon": 126.8665,
+"area_km2": 17,
+"area_source": "어림값",
+"radius_km": 2.3
+},
+{
+"code": "11500",
+"sido": "서울특별시",
+"sigungu": "강서구",
+"lat": 37.56144,
+"lon": 126.82319,
+"area_km2": 41,
+"area_source": "어림값",
+"radius_km": 3.6
+},
+{
+"code": "11530",
+"sido": "서울특별시",
+"sigungu": "구로구",
+"lat": 37.49543,
+"lon": 126.88751,
+"area_km2": 20,
+"area_source": "어림값",
+"radius_km": 2.5
+},
+{
+"code": "11545",
+"sido": "서울특별시",
+"sigungu": "금천구",
+"lat": 37.45684,
+"lon": 126.89546,
+"area_km2": 13,
+"area_source": "어림값",
+"radius_km": 2.0
+},
+{
+"code": "11560",
+"sido": "서울특별시",
+"sigungu": "영등포구",
+"lat": 37.52636,
+"lon": 126.89627,
+"area_km2": 25,
+"area_source": "어림값",
+"radius_km": 2.8
+},
+{
+"code": "11590",
+"sido": "서울특별시",
+"sigungu": "동작구",
+"lat": 37.50424,
+"lon": 126.94027,
+"area_km2": 16,
+"area_source": "어림값",
+"radius_km": 2.3
+},
+{
+"code": "11620",
+"sido": "서울특별시",
+"sigungu": "관악구",
+"lat": 37.47826,
+"lon": 126.95152,
+"area_km2": 30,
+"area_source": "어림값",
+"radius_km": 3.1
+},
+{
+"code": "11650",
+"sido": "서울특별시",
+"sigungu": "서초구",
+"lat": 37.48359,
+"lon": 127.03273,
+"area_km2": 47,
+"area_source": "어림값",
+"radius_km": 3.9
+},
+{
+"code": "11680",
+"sido": "서울특별시",
+"sigungu": "강남구",
+"lat": 37.51733,
+"lon": 127.04738,
+"area_km2": 39,
+"area_source": "어림값",
+"radius_km": 3.5
+},
+{
+"code": "11710",
+"sido": "서울특별시",
+"sigungu": "송파구",
+"lat": 37.51458,
+"lon": 127.10592,
+"area_km2": 34,
+"area_source": "어림값",
+"radius_km": 3.3
+},
+{
+"code": "11740",
+"sido": "서울특별시",
+"sigungu": "강동구",
+"lat": 37.53019,
+"lon": 127.12379,
+"area_km2": 25,
+"area_source": "어림값",
+"radius_km": 2.8
+},
+{
+"code": "12110",
+"sido": "전남광주통합특별시",
+"sigungu": "목포시",
+"lat": 34.81183,
+"lon": 126.39224,
+"area_km2": 250,
+"area_source": "종류별 기본값",
+"radius_km": 8.9
+},
+{
+"code": "12130",
+"sido": "전남광주통합특별시",
+"sigungu": "여수시",
+"lat": 34.7604,
+"lon": 127.66233,
+"area_km2": 250,
+"area_source": "종류별 기본값",
+"radius_km": 8.9
+},
+{
+"code": "12150",
+"sido": "전남광주통합특별시",
+"sigungu": "순천시",
+"lat": 34.9507,
+"lon": 127.48837,
+"area_km2": 250,
+"area_source": "종류별 기본값",
+"radius_km": 8.9
+},
+{
+"code": "12170",
+"sido": "전남광주통합특별시",
+"sigungu": "나주시",
+"lat": 35.0159,
+"lon": 126.71083,
+"area_km2": 250,
+"area_source": "종류별 기본값",
+"radius_km": 8.9
+},
+{
+"code": "12190",
+"sido": "전남광주통합특별시",
+"sigungu": "광양시",
+"lat": 34.94043,
+"lon": 127.69593,
+"area_km2": 250,
+"area_source": "종류별 기본값",
+"radius_km": 8.9
+},
+{
+"code": "12210",
+"sido": "전남광주통합특별시",
+"sigungu": "동구",
+"lat": 35.14617,
+"lon": 126.9231,
+"area_km2": 60,
+"area_source": "종류별 기본값",
+"radius_km": 4.4
+},
+{
+"code": "12240",
+"sido": "전남광주통합특별시",
+"sigungu": "서구",
+"lat": 35.15207,
+"lon": 126.89019,
+"area_km2": 60,
+"area_source": "종류별 기본값",
+"radius_km": 4.4
+},
+{
+"code": "12270",
+"sido": "전남광주통합특별시",
+"sigungu": "남구",
+"lat": 35.13282,
+"lon": 126.90248,
+"area_km2": 60,
+"area_source": "종류별 기본값",
+"radius_km": 4.4
+},
+{
+"code": "12300",
+"sido": "전남광주통합특별시",
+"sigungu": "북구",
+"lat": 35.17417,
+"lon": 126.91201,
+"area_km2": 120,
+"area_source": "어림값",
+"radius_km": 6.2
+},
+{
+"code": "12330",
+"sido": "전남광주통합특별시",
+"sigungu": "광산구",
+"lat": 35.13955,
+"lon": 126.79363,
+"area_km2": 222,
+"area_source": "어림값",
+"radius_km": 8.4
+},
+{
+"code": "12710",
+"sido": "전남광주통합특별시",
+"sigungu": "담양군",
+"lat": 35.32121,
+"lon": 126.98821,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "12720",
+"sido": "전남광주통합특별시",
+"sigungu": "곡성군",
+"lat": 35.28203,
+"lon": 127.29193,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "12730",
+"sido": "전남광주통합특별시",
+"sigungu": "구례군",
+"lat": 35.2025,
+"lon": 127.4627,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "12740",
+"sido": "전남광주통합특별시",
+"sigungu": "고흥군",
+"lat": 34.60456,
+"lon": 127.27546,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "12750",
+"sido": "전남광주통합특별시",
+"sigungu": "보성군",
+"lat": 34.77144,
+"lon": 127.07995,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "12760",
+"sido": "전남광주통합특별시",
+"sigungu": "화순군",
+"lat": 35.06451,
+"lon": 126.9865,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "12770",
+"sido": "전남광주통합특별시",
+"sigungu": "장흥군",
+"lat": 34.68161,
+"lon": 126.90706,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "12780",
+"sido": "전남광주통합특별시",
+"sigungu": "강진군",
+"lat": 34.64206,
+"lon": 126.76721,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "12790",
+"sido": "전남광주통합특별시",
+"sigungu": "해남군",
+"lat": 34.57391,
+"lon": 126.59964,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "12800",
+"sido": "전남광주통합특별시",
+"sigungu": "영암군",
+"lat": 34.80006,
+"lon": 126.69676,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "12810",
+"sido": "전남광주통합특별시",
+"sigungu": "무안군",
+"lat": 34.99034,
+"lon": 126.4817,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "12820",
+"sido": "전남광주통합특별시",
+"sigungu": "함평군",
+"lat": 35.06591,
+"lon": 126.51662,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "12830",
+"sido": "전남광주통합특별시",
+"sigungu": "영광군",
+"lat": 35.27719,
+"lon": 126.51201,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "12840",
+"sido": "전남광주통합특별시",
+"sigungu": "장성군",
+"lat": 35.30186,
+"lon": 126.78492,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "12850",
+"sido": "전남광주통합특별시",
+"sigungu": "완도군",
+"lat": 34.31098,
+"lon": 126.755,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "12860",
+"sido": "전남광주통합특별시",
+"sigungu": "진도군",
+"lat": 34.48683,
+"lon": 126.26345,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "12870",
+"sido": "전남광주통합특별시",
+"sigungu": "신안군",
+"lat": 34.83355,
+"lon": 126.35161,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "26110",
+"sido": "부산광역시",
+"sigungu": "중구",
+"lat": 35.10623,
+"lon": 129.03237,
+"area_km2": 60,
+"area_source": "종류별 기본값",
+"radius_km": 4.4
+},
+{
+"code": "26140",
+"sido": "부산광역시",
+"sigungu": "서구",
+"lat": 35.09792,
+"lon": 129.0243,
+"area_km2": 60,
+"area_source": "종류별 기본값",
+"radius_km": 4.4
+},
+{
+"code": "26170",
+"sido": "부산광역시",
+"sigungu": "동구",
+"lat": 35.12927,
+"lon": 129.04531,
+"area_km2": 60,
+"area_source": "종류별 기본값",
+"radius_km": 4.4
+},
+{
+"code": "26200",
+"sido": "부산광역시",
+"sigungu": "영도구",
+"lat": 35.09124,
+"lon": 129.06789,
+"area_km2": 60,
+"area_source": "종류별 기본값",
+"radius_km": 4.4
+},
+{
+"code": "26230",
+"sido": "부산광역시",
+"sigungu": "부산진구",
+"lat": 35.16286,
+"lon": 129.05317,
+"area_km2": 60,
+"area_source": "종류별 기본값",
+"radius_km": 4.4
+},
+{
+"code": "26260",
+"sido": "부산광역시",
+"sigungu": "동래구",
+"lat": 35.20509,
+"lon": 129.08372,
+"area_km2": 60,
+"area_source": "종류별 기본값",
+"radius_km": 4.4
+},
+{
+"code": "26290",
+"sido": "부산광역시",
+"sigungu": "남구",
+"lat": 35.13652,
+"lon": 129.08424,
+"area_km2": 60,
+"area_source": "종류별 기본값",
+"radius_km": 4.4
+},
+{
+"code": "26320",
+"sido": "부산광역시",
+"sigungu": "북구",
+"lat": 35.1973,
+"lon": 128.99004,
+"area_km2": 60,
+"area_source": "종류별 기본값",
+"radius_km": 4.4
+},
+{
+"code": "26350",
+"sido": "부산광역시",
+"sigungu": "해운대구",
+"lat": 35.16307,
+"lon": 129.1636,
+"area_km2": 60,
+"area_source": "종류별 기본값",
+"radius_km": 4.4
+},
+{
+"code": "26380",
+"sido": "부산광역시",
+"sigungu": "사하구",
+"lat": 35.10445,
+"lon": 128.97493,
+"area_km2": 60,
+"area_source": "종류별 기본값",
+"radius_km": 4.4
+},
+{
+"code": "26410",
+"sido": "부산광역시",
+"sigungu": "금정구",
+"lat": 35.24278,
+"lon": 129.0921,
+"area_km2": 60,
+"area_source": "종류별 기본값",
+"radius_km": 4.4
+},
+{
+"code": "26440",
+"sido": "부산광역시",
+"sigungu": "강서구",
+"lat": 35.21219,
+"lon": 128.98056,
+"area_km2": 181,
+"area_source": "어림값",
+"radius_km": 7.6
+},
+{
+"code": "26470",
+"sido": "부산광역시",
+"sigungu": "연제구",
+"lat": 35.17621,
+"lon": 129.07974,
+"area_km2": 60,
+"area_source": "종류별 기본값",
+"radius_km": 4.4
+},
+{
+"code": "26500",
+"sido": "부산광역시",
+"sigungu": "수영구",
+"lat": 35.14554,
+"lon": 129.11313,
+"area_km2": 60,
+"area_source": "종류별 기본값",
+"radius_km": 4.4
+},
+{
+"code": "26530",
+"sido": "부산광역시",
+"sigungu": "사상구",
+"lat": 35.1526,
+"lon": 128.99112,
+"area_km2": 60,
+"area_source": "종류별 기본값",
+"radius_km": 4.4
+},
+{
+"code": "26710",
+"sido": "부산광역시",
+"sigungu": "기장군",
+"lat": 35.24442,
+"lon": 129.22242,
+"area_km2": 218,
+"area_source": "어림값",
+"radius_km": 8.3
+},
+{
+"code": "27110",
+"sido": "대구광역시",
+"sigungu": "중구",
+"lat": 35.86939,
+"lon": 128.60622,
+"area_km2": 60,
+"area_source": "종류별 기본값",
+"radius_km": 4.4
+},
+{
+"code": "27140",
+"sido": "대구광역시",
+"sigungu": "동구",
+"lat": 35.88662,
+"lon": 128.63552,
+"area_km2": 60,
+"area_source": "종류별 기본값",
+"radius_km": 4.4
+},
+{
+"code": "27170",
+"sido": "대구광역시",
+"sigungu": "서구",
+"lat": 35.87167,
+"lon": 128.55915,
+"area_km2": 60,
+"area_source": "종류별 기본값",
+"radius_km": 4.4
+},
+{
+"code": "27200",
+"sido": "대구광역시",
+"sigungu": "남구",
+"lat": 35.84604,
+"lon": 128.59768,
+"area_km2": 60,
+"area_source": "종류별 기본값",
+"radius_km": 4.4
+},
+{
+"code": "27230",
+"sido": "대구광역시",
+"sigungu": "북구",
+"lat": 35.88568,
+"lon": 128.58278,
+"area_km2": 60,
+"area_source": "종류별 기본값",
+"radius_km": 4.4
+},
+{
+"code": "27260",
+"sido": "대구광역시",
+"sigungu": "수성구",
+"lat": 35.85817,
+"lon": 128.63064,
+"area_km2": 60,
+"area_source": "종류별 기본값",
+"radius_km": 4.4
+},
+{
+"code": "27290",
+"sido": "대구광역시",
+"sigungu": "달서구",
+"lat": 35.82992,
+"lon": 128.53284,
+"area_km2": 60,
+"area_source": "종류별 기본값",
+"radius_km": 4.4
+},
+{
+"code": "27710",
+"sido": "대구광역시",
+"sigungu": "달성군",
+"lat": 35.77447,
+"lon": 128.43122,
+"area_km2": 426,
+"area_source": "어림값",
+"radius_km": 11.6
+},
+{
+"code": "27720",
+"sido": "대구광역시",
+"sigungu": "군위군",
+"lat": 36.24297,
+"lon": 128.57296,
+"area_km2": 614,
+"area_source": "어림값",
+"radius_km": 14.0
+},
+{
+"code": "28125",
+"sido": "인천광역시",
+"sigungu": "제물포구",
+"lat": 37.47386,
+"lon": 126.64328,
+"area_km2": 60,
+"area_source": "종류별 기본값",
+"radius_km": 4.4
+},
+{
+"code": "28155",
+"sido": "인천광역시",
+"sigungu": "영종구",
+"lat": 37.48977,
+"lon": 126.55994,
+"area_km2": 60,
+"area_source": "종류별 기본값",
+"radius_km": 4.4
+},
+{
+"code": "28177",
+"sido": "인천광역시",
+"sigungu": "미추홀구",
+"lat": 37.46359,
+"lon": 126.65056,
+"area_km2": 60,
+"area_source": "종류별 기본값",
+"radius_km": 4.4
+},
+{
+"code": "28185",
+"sido": "인천광역시",
+"sigungu": "연수구",
+"lat": 37.4101,
+"lon": 126.67827,
+"area_km2": 60,
+"area_source": "종류별 기본값",
+"radius_km": 4.4
+},
+{
+"code": "28200",
+"sido": "인천광역시",
+"sigungu": "남동구",
+"lat": 37.44735,
+"lon": 126.73149,
+"area_km2": 60,
+"area_source": "종류별 기본값",
+"radius_km": 4.4
+},
+{
+"code": "28237",
+"sido": "인천광역시",
+"sigungu": "부평구",
+"lat": 37.50704,
+"lon": 126.72186,
+"area_km2": 60,
+"area_source": "종류별 기본값",
+"radius_km": 4.4
+},
+{
+"code": "28245",
+"sido": "인천광역시",
+"sigungu": "계양구",
+"lat": 37.5375,
+"lon": 126.7377,
+"area_km2": 60,
+"area_source": "종류별 기본값",
+"radius_km": 4.4
+},
+{
+"code": "28290",
+"sido": "인천광역시",
+"sigungu": "검단구",
+"lat": 37.59154,
+"lon": 126.68157,
+"area_km2": 60,
+"area_source": "종류별 기본값",
+"radius_km": 4.4
+},
+{
+"code": "28710",
+"sido": "인천광역시",
+"sigungu": "강화군",
+"lat": 37.74652,
+"lon": 126.48801,
+"area_km2": 411,
+"area_source": "어림값",
+"radius_km": 11.4
+},
+{
+"code": "28720",
+"sido": "인천광역시",
+"sigungu": "옹진군",
+"lat": 37.94903,
+"lon": 124.67274,
+"area_km2": 168,
+"area_source": "어림값",
+"radius_km": 7.3
+},
+{
+"code": "30110",
+"sido": "대전광역시",
+"sigungu": "동구",
+"lat": 36.31178,
+"lon": 127.45481,
+"area_km2": 136,
+"area_source": "어림값",
+"radius_km": 6.6
+},
+{
+"code": "30140",
+"sido": "대전광역시",
+"sigungu": "중구",
+"lat": 36.32578,
+"lon": 127.42134,
+"area_km2": 62,
+"area_source": "어림값",
+"radius_km": 4.4
+},
+{
+"code": "30170",
+"sido": "대전광역시",
+"sigungu": "서구",
+"lat": 36.3555,
+"lon": 127.38379,
+"area_km2": 95,
+"area_source": "어림값",
+"radius_km": 5.5
+},
+{
+"code": "30200",
+"sido": "대전광역시",
+"sigungu": "유성구",
+"lat": 36.36229,
+"lon": 127.35626,
+"area_km2": 177,
+"area_source": "어림값",
+"radius_km": 7.5
+},
+{
+"code": "30230",
+"sido": "대전광역시",
+"sigungu": "대덕구",
+"lat": 36.34671,
+"lon": 127.41556,
+"area_km2": 68,
+"area_source": "어림값",
+"radius_km": 4.7
+},
+{
+"code": "31110",
+"sido": "울산광역시",
+"sigungu": "중구",
+"lat": 35.56934,
+"lon": 129.33249,
+"area_km2": 60,
+"area_source": "종류별 기본값",
+"radius_km": 4.4
+},
+{
+"code": "31140",
+"sido": "울산광역시",
+"sigungu": "남구",
+"lat": 35.54381,
+"lon": 129.33009,
+"area_km2": 60,
+"area_source": "종류별 기본값",
+"radius_km": 4.4
+},
+{
+"code": "31170",
+"sido": "울산광역시",
+"sigungu": "동구",
+"lat": 35.50464,
+"lon": 129.41649,
+"area_km2": 60,
+"area_source": "종류별 기본값",
+"radius_km": 4.4
+},
+{
+"code": "31200",
+"sido": "울산광역시",
+"sigungu": "북구",
+"lat": 35.58275,
+"lon": 129.36115,
+"area_km2": 60,
+"area_source": "종류별 기본값",
+"radius_km": 4.4
+},
+{
+"code": "31710",
+"sido": "울산광역시",
+"sigungu": "울주군",
+"lat": 35.52203,
+"lon": 129.24212,
+"area_km2": 757,
+"area_source": "어림값",
+"radius_km": 15.5
+},
+{
+"code": "36110",
+"sido": "세종특별자치시",
+"sigungu": "",
+"lat": 36.48006,
+"lon": 127.2892,
+"area_km2": 465,
+"area_source": "어림값",
+"radius_km": 12.2
+},
+{
+"code": "41111",
+"sido": "경기도",
+"sigungu": "수원시 장안구",
+"lat": 37.30392,
+"lon": 127.01027,
+"area_km2": 30.25,
+"area_source": "어림값",
+"radius_km": 3.1
+},
+{
+"code": "41113",
+"sido": "경기도",
+"sigungu": "수원시 권선구",
+"lat": 37.25763,
+"lon": 126.97187,
+"area_km2": 30.25,
+"area_source": "어림값",
+"radius_km": 3.1
+},
+{
+"code": "41115",
+"sido": "경기도",
+"sigungu": "수원시 팔달구",
+"lat": 37.28256,
+"lon": 127.02012,
+"area_km2": 30.25,
+"area_source": "어림값",
+"radius_km": 3.1
+},
+{
+"code": "41117",
+"sido": "경기도",
+"sigungu": "수원시 영통구",
+"lat": 37.2596,
+"lon": 127.04662,
+"area_km2": 30.25,
+"area_source": "어림값",
+"radius_km": 3.1
+},
+{
+"code": "41131",
+"sido": "경기도",
+"sigungu": "성남시 수정구",
+"lat": 37.45039,
+"lon": 127.14562,
+"area_km2": 47.333333333333336,
+"area_source": "어림값",
+"radius_km": 3.9
+},
+{
+"code": "41133",
+"sido": "경기도",
+"sigungu": "성남시 중원구",
+"lat": 37.4306,
+"lon": 127.13723,
+"area_km2": 47.333333333333336,
+"area_source": "어림값",
+"radius_km": 3.9
+},
+{
+"code": "41135",
+"sido": "경기도",
+"sigungu": "성남시 분당구",
+"lat": 37.38275,
+"lon": 127.11883,
+"area_km2": 47.333333333333336,
+"area_source": "어림값",
+"radius_km": 3.9
+},
+{
+"code": "41150",
+"sido": "경기도",
+"sigungu": "의정부시",
+"lat": 37.73806,
+"lon": 127.0339,
+"area_km2": 82,
+"area_source": "어림값",
+"radius_km": 5.1
+},
+{
+"code": "41171",
+"sido": "경기도",
+"sigungu": "안양시 만안구",
+"lat": 37.3867,
+"lon": 126.93251,
+"area_km2": 29.0,
+"area_source": "어림값",
+"radius_km": 3.0
+},
+{
+"code": "41173",
+"sido": "경기도",
+"sigungu": "안양시 동안구",
+"lat": 37.39261,
+"lon": 126.95142,
+"area_km2": 29.0,
+"area_source": "어림값",
+"radius_km": 3.0
+},
+{
+"code": "41192",
+"sido": "경기도",
+"sigungu": "부천시 원미구",
+"lat": 37.4966,
+"lon": 126.78702,
+"area_km2": 17.666666666666668,
+"area_source": "어림값",
+"radius_km": 2.4
+},
+{
+"code": "41194",
+"sido": "경기도",
+"sigungu": "부천시 소사구",
+"lat": 37.48006,
+"lon": 126.79995,
+"area_km2": 17.666666666666668,
+"area_source": "어림값",
+"radius_km": 2.4
+},
+{
+"code": "41196",
+"sido": "경기도",
+"sigungu": "부천시 오정구",
+"lat": 37.52838,
+"lon": 126.79576,
+"area_km2": 17.666666666666668,
+"area_source": "어림값",
+"radius_km": 2.4
+},
+{
+"code": "41210",
+"sido": "경기도",
+"sigungu": "광명시",
+"lat": 37.47857,
+"lon": 126.86465,
+"area_km2": 39,
+"area_source": "어림값",
+"radius_km": 3.5
+},
+{
+"code": "41220",
+"sido": "경기도",
+"sigungu": "평택시",
+"lat": 36.99226,
+"lon": 127.11269,
+"area_km2": 458,
+"area_source": "어림값",
+"radius_km": 12.1
+},
+{
+"code": "41250",
+"sido": "경기도",
+"sigungu": "동두천시",
+"lat": 37.9036,
+"lon": 127.06044,
+"area_km2": 96,
+"area_source": "어림값",
+"radius_km": 5.5
+},
+{
+"code": "41271",
+"sido": "경기도",
+"sigungu": "안산시 상록구",
+"lat": 37.30097,
+"lon": 126.84648,
+"area_km2": 74.5,
+"area_source": "어림값",
+"radius_km": 4.9
+},
+{
+"code": "41273",
+"sido": "경기도",
+"sigungu": "안산시 단원구",
+"lat": 37.32115,
+"lon": 126.81533,
+"area_km2": 74.5,
+"area_source": "어림값",
+"radius_km": 4.9
+},
+{
+"code": "41281",
+"sido": "경기도",
+"sigungu": "고양시 덕양구",
+"lat": 37.63748,
+"lon": 126.83219,
+"area_km2": 89.0,
+"area_source": "어림값",
+"radius_km": 5.3
+},
+{
+"code": "41285",
+"sido": "경기도",
+"sigungu": "고양시 일산동구",
+"lat": 37.65887,
+"lon": 126.77501,
+"area_km2": 89.0,
+"area_source": "어림값",
+"radius_km": 5.3
+},
+{
+"code": "41287",
+"sido": "경기도",
+"sigungu": "고양시 일산서구",
+"lat": 37.67795,
+"lon": 126.74548,
+"area_km2": 89.0,
+"area_source": "어림값",
+"radius_km": 5.3
+},
+{
+"code": "41290",
+"sido": "경기도",
+"sigungu": "과천시",
+"lat": 37.42923,
+"lon": 126.98772,
+"area_km2": 36,
+"area_source": "어림값",
+"radius_km": 3.4
+},
+{
+"code": "41310",
+"sido": "경기도",
+"sigungu": "구리시",
+"lat": 37.59435,
+"lon": 127.12964,
+"area_km2": 33,
+"area_source": "어림값",
+"radius_km": 3.2
+},
+{
+"code": "41360",
+"sido": "경기도",
+"sigungu": "남양주시",
+"lat": 37.63602,
+"lon": 127.21648,
+"area_km2": 458,
+"area_source": "어림값",
+"radius_km": 12.1
+},
+{
+"code": "41370",
+"sido": "경기도",
+"sigungu": "오산시",
+"lat": 37.14988,
+"lon": 127.07753,
+"area_km2": 43,
+"area_source": "어림값",
+"radius_km": 3.7
+},
+{
+"code": "41390",
+"sido": "경기도",
+"sigungu": "시흥시",
+"lat": 37.38012,
+"lon": 126.80298,
+"area_km2": 135,
+"area_source": "어림값",
+"radius_km": 6.6
+},
+{
+"code": "41410",
+"sido": "경기도",
+"sigungu": "군포시",
+"lat": 37.36163,
+"lon": 126.93521,
+"area_km2": 36,
+"area_source": "어림값",
+"radius_km": 3.4
+},
+{
+"code": "41430",
+"sido": "경기도",
+"sigungu": "의왕시",
+"lat": 37.34476,
+"lon": 126.96827,
+"area_km2": 54,
+"area_source": "어림값",
+"radius_km": 4.1
+},
+{
+"code": "41450",
+"sido": "경기도",
+"sigungu": "하남시",
+"lat": 37.53927,
+"lon": 127.21486,
+"area_km2": 93,
+"area_source": "어림값",
+"radius_km": 5.4
+},
+{
+"code": "41461",
+"sido": "경기도",
+"sigungu": "용인시 처인구",
+"lat": 37.23431,
+"lon": 127.20136,
+"area_km2": 197.0,
+"area_source": "어림값",
+"radius_km": 7.9
+},
+{
+"code": "41463",
+"sido": "경기도",
+"sigungu": "용인시 기흥구",
+"lat": 37.28041,
+"lon": 127.11471,
+"area_km2": 197.0,
+"area_source": "어림값",
+"radius_km": 7.9
+},
+{
+"code": "41465",
+"sido": "경기도",
+"sigungu": "용인시 수지구",
+"lat": 37.32212,
+"lon": 127.09768,
+"area_km2": 197.0,
+"area_source": "어림값",
+"radius_km": 7.9
+},
+{
+"code": "41480",
+"sido": "경기도",
+"sigungu": "파주시",
+"lat": 37.76004,
+"lon": 126.77988,
+"area_km2": 673,
+"area_source": "어림값",
+"radius_km": 14.6
+},
+{
+"code": "41500",
+"sido": "경기도",
+"sigungu": "이천시",
+"lat": 37.27227,
+"lon": 127.43509,
+"area_km2": 461,
+"area_source": "어림값",
+"radius_km": 12.1
+},
+{
+"code": "41550",
+"sido": "경기도",
+"sigungu": "안성시",
+"lat": 37.00807,
+"lon": 127.27979,
+"area_km2": 553,
+"area_source": "어림값",
+"radius_km": 13.3
+},
+{
+"code": "41570",
+"sido": "경기도",
+"sigungu": "김포시",
+"lat": 37.61527,
+"lon": 126.71566,
+"area_km2": 277,
+"area_source": "어림값",
+"radius_km": 9.4
+},
+{
+"code": "41591",
+"sido": "경기도",
+"sigungu": "화성시 만세구",
+"lat": 37.19954,
+"lon": 126.83148,
+"area_km2": 700,
+"area_source": "어림값",
+"radius_km": 14.9
+},
+{
+"code": "41610",
+"sido": "경기도",
+"sigungu": "광주시",
+"lat": 37.42939,
+"lon": 127.25514,
+"area_km2": 431,
+"area_source": "어림값",
+"radius_km": 11.7
+},
+{
+"code": "41630",
+"sido": "경기도",
+"sigungu": "양주시",
+"lat": 37.78531,
+"lon": 127.04579,
+"area_km2": 310,
+"area_source": "어림값",
+"radius_km": 9.9
+},
+{
+"code": "41650",
+"sido": "경기도",
+"sigungu": "포천시",
+"lat": 37.89499,
+"lon": 127.20033,
+"area_km2": 826,
+"area_source": "어림값",
+"radius_km": 16.2
+},
+{
+"code": "41670",
+"sido": "경기도",
+"sigungu": "여주시",
+"lat": 37.29842,
+"lon": 127.63706,
+"area_km2": 608,
+"area_source": "어림값",
+"radius_km": 13.9
+},
+{
+"code": "41800",
+"sido": "경기도",
+"sigungu": "연천군",
+"lat": 38.09652,
+"lon": 127.07536,
+"area_km2": 676,
+"area_source": "어림값",
+"radius_km": 14.7
+},
+{
+"code": "41820",
+"sido": "경기도",
+"sigungu": "가평군",
+"lat": 37.83144,
+"lon": 127.50957,
+"area_km2": 843,
+"area_source": "어림값",
+"radius_km": 16.4
+},
+{
+"code": "41830",
+"sido": "경기도",
+"sigungu": "양평군",
+"lat": 37.49179,
+"lon": 127.48758,
+"area_km2": 878,
+"area_source": "어림값",
+"radius_km": 16.7
+},
+{
+"code": "43111",
+"sido": "충청북도",
+"sigungu": "청주시 상당구",
+"lat": 36.58974,
+"lon": 127.50511,
+"area_km2": 235.0,
+"area_source": "어림값",
+"radius_km": 8.6
+},
+{
+"code": "43112",
+"sido": "충청북도",
+"sigungu": "청주시 서원구",
+"lat": 36.63765,
+"lon": 127.46974,
+"area_km2": 235.0,
+"area_source": "어림값",
+"radius_km": 8.6
+},
+{
+"code": "43113",
+"sido": "충청북도",
+"sigungu": "청주시 흥덕구",
+"lat": 36.62893,
+"lon": 127.37586,
+"area_km2": 235.0,
+"area_source": "어림값",
+"radius_km": 8.6
+},
+{
+"code": "43114",
+"sido": "충청북도",
+"sigungu": "청주시 청원구",
+"lat": 36.65158,
+"lon": 127.48665,
+"area_km2": 235.0,
+"area_source": "어림값",
+"radius_km": 8.6
+},
+{
+"code": "43130",
+"sido": "충청북도",
+"sigungu": "충주시",
+"lat": 36.99105,
+"lon": 127.92596,
+"area_km2": 250,
+"area_source": "종류별 기본값",
+"radius_km": 8.9
+},
+{
+"code": "43150",
+"sido": "충청북도",
+"sigungu": "제천시",
+"lat": 37.13266,
+"lon": 128.19099,
+"area_km2": 250,
+"area_source": "종류별 기본값",
+"radius_km": 8.9
+},
+{
+"code": "43720",
+"sido": "충청북도",
+"sigungu": "보은군",
+"lat": 36.48944,
+"lon": 127.7295,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "43730",
+"sido": "충청북도",
+"sigungu": "옥천군",
+"lat": 36.30644,
+"lon": 127.57135,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "43740",
+"sido": "충청북도",
+"sigungu": "영동군",
+"lat": 36.17499,
+"lon": 127.78344,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "43745",
+"sido": "충청북도",
+"sigungu": "증평군",
+"lat": 36.7854,
+"lon": 127.58154,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "43750",
+"sido": "충청북도",
+"sigungu": "진천군",
+"lat": 36.85538,
+"lon": 127.43554,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "43760",
+"sido": "충청북도",
+"sigungu": "괴산군",
+"lat": 36.81536,
+"lon": 127.78665,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "43770",
+"sido": "충청북도",
+"sigungu": "음성군",
+"lat": 36.94032,
+"lon": 127.69048,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "43800",
+"sido": "충청북도",
+"sigungu": "단양군",
+"lat": 36.98466,
+"lon": 128.36555,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "44131",
+"sido": "충청남도",
+"sigungu": "천안시 동남구",
+"lat": 36.80675,
+"lon": 127.15168,
+"area_km2": 318.0,
+"area_source": "어림값",
+"radius_km": 10.1
+},
+{
+"code": "44133",
+"sido": "충청남도",
+"sigungu": "천안시 서북구",
+"lat": 36.87845,
+"lon": 127.15497,
+"area_km2": 318.0,
+"area_source": "어림값",
+"radius_km": 10.1
+},
+{
+"code": "44150",
+"sido": "충청남도",
+"sigungu": "공주시",
+"lat": 36.44656,
+"lon": 127.11906,
+"area_km2": 250,
+"area_source": "종류별 기본값",
+"radius_km": 8.9
+},
+{
+"code": "44180",
+"sido": "충청남도",
+"sigungu": "보령시",
+"lat": 36.33334,
+"lon": 126.61276,
+"area_km2": 250,
+"area_source": "종류별 기본값",
+"radius_km": 8.9
+},
+{
+"code": "44200",
+"sido": "충청남도",
+"sigungu": "아산시",
+"lat": 36.78997,
+"lon": 127.00251,
+"area_km2": 542,
+"area_source": "어림값",
+"radius_km": 13.1
+},
+{
+"code": "44210",
+"sido": "충청남도",
+"sigungu": "서산시",
+"lat": 36.78488,
+"lon": 126.45033,
+"area_km2": 741,
+"area_source": "어림값",
+"radius_km": 15.4
+},
+{
+"code": "44230",
+"sido": "충청남도",
+"sigungu": "논산시",
+"lat": 36.18718,
+"lon": 127.09873,
+"area_km2": 250,
+"area_source": "종류별 기본값",
+"radius_km": 8.9
+},
+{
+"code": "44250",
+"sido": "충청남도",
+"sigungu": "계룡시",
+"lat": 36.27456,
+"lon": 127.24854,
+"area_km2": 250,
+"area_source": "종류별 기본값",
+"radius_km": 8.9
+},
+{
+"code": "44270",
+"sido": "충청남도",
+"sigungu": "당진시",
+"lat": 36.88967,
+"lon": 126.64589,
+"area_km2": 664,
+"area_source": "어림값",
+"radius_km": 14.5
+},
+{
+"code": "44710",
+"sido": "충청남도",
+"sigungu": "금산군",
+"lat": 36.10886,
+"lon": 127.48797,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "44760",
+"sido": "충청남도",
+"sigungu": "부여군",
+"lat": 36.27576,
+"lon": 126.90977,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "44770",
+"sido": "충청남도",
+"sigungu": "서천군",
+"lat": 36.07804,
+"lon": 126.70288,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "44790",
+"sido": "충청남도",
+"sigungu": "청양군",
+"lat": 36.45921,
+"lon": 126.8022,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "44800",
+"sido": "충청남도",
+"sigungu": "홍성군",
+"lat": 36.60136,
+"lon": 126.66083,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "44810",
+"sido": "충청남도",
+"sigungu": "예산군",
+"lat": 36.68088,
+"lon": 126.84485,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "44825",
+"sido": "충청남도",
+"sigungu": "태안군",
+"lat": 36.7456,
+"lon": 126.29793,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "47111",
+"sido": "경상북도",
+"sigungu": "포항시 남구",
+"lat": 36.00838,
+"lon": 129.35979,
+"area_km2": 563.5,
+"area_source": "어림값",
+"radius_km": 13.4
+},
+{
+"code": "47113",
+"sido": "경상북도",
+"sigungu": "포항시 북구",
+"lat": 36.04374,
+"lon": 129.36858,
+"area_km2": 563.5,
+"area_source": "어림값",
+"radius_km": 13.4
+},
+{
+"code": "47130",
+"sido": "경상북도",
+"sigungu": "경주시",
+"lat": 35.85622,
+"lon": 129.22478,
+"area_km2": 250,
+"area_source": "종류별 기본값",
+"radius_km": 8.9
+},
+{
+"code": "47150",
+"sido": "경상북도",
+"sigungu": "김천시",
+"lat": 36.13989,
+"lon": 128.11362,
+"area_km2": 250,
+"area_source": "종류별 기본값",
+"radius_km": 8.9
+},
+{
+"code": "47170",
+"sido": "경상북도",
+"sigungu": "안동시",
+"lat": 36.56846,
+"lon": 128.72959,
+"area_km2": 250,
+"area_source": "종류별 기본값",
+"radius_km": 8.9
+},
+{
+"code": "47190",
+"sido": "경상북도",
+"sigungu": "구미시",
+"lat": 36.11957,
+"lon": 128.34425,
+"area_km2": 615,
+"area_source": "어림값",
+"radius_km": 14.0
+},
+{
+"code": "47210",
+"sido": "경상북도",
+"sigungu": "영주시",
+"lat": 36.80564,
+"lon": 128.62404,
+"area_km2": 250,
+"area_source": "종류별 기본값",
+"radius_km": 8.9
+},
+{
+"code": "47230",
+"sido": "경상북도",
+"sigungu": "영천시",
+"lat": 35.97322,
+"lon": 128.93855,
+"area_km2": 250,
+"area_source": "종류별 기본값",
+"radius_km": 8.9
+},
+{
+"code": "47250",
+"sido": "경상북도",
+"sigungu": "상주시",
+"lat": 36.41094,
+"lon": 128.15915,
+"area_km2": 250,
+"area_source": "종류별 기본값",
+"radius_km": 8.9
+},
+{
+"code": "47280",
+"sido": "경상북도",
+"sigungu": "문경시",
+"lat": 36.58653,
+"lon": 128.18677,
+"area_km2": 250,
+"area_source": "종류별 기본값",
+"radius_km": 8.9
+},
+{
+"code": "47290",
+"sido": "경상북도",
+"sigungu": "경산시",
+"lat": 35.82508,
+"lon": 128.74132,
+"area_km2": 250,
+"area_source": "종류별 기본값",
+"radius_km": 8.9
+},
+{
+"code": "47730",
+"sido": "경상북도",
+"sigungu": "의성군",
+"lat": 36.35272,
+"lon": 128.69708,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "47750",
+"sido": "경상북도",
+"sigungu": "청송군",
+"lat": 36.43623,
+"lon": 129.05707,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "47760",
+"sido": "경상북도",
+"sigungu": "영양군",
+"lat": 36.6667,
+"lon": 129.11251,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "47770",
+"sido": "경상북도",
+"sigungu": "영덕군",
+"lat": 36.41506,
+"lon": 129.36531,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "47820",
+"sido": "경상북도",
+"sigungu": "청도군",
+"lat": 35.64738,
+"lon": 128.73402,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "47830",
+"sido": "경상북도",
+"sigungu": "고령군",
+"lat": 35.72607,
+"lon": 128.2629,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "47840",
+"sido": "경상북도",
+"sigungu": "성주군",
+"lat": 35.91909,
+"lon": 128.28293,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "47850",
+"sido": "경상북도",
+"sigungu": "칠곡군",
+"lat": 35.99559,
+"lon": 128.40166,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "47900",
+"sido": "경상북도",
+"sigungu": "예천군",
+"lat": 36.64694,
+"lon": 128.43736,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "47920",
+"sido": "경상북도",
+"sigungu": "봉화군",
+"lat": 36.89314,
+"lon": 128.73239,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "47930",
+"sido": "경상북도",
+"sigungu": "울진군",
+"lat": 36.99303,
+"lon": 129.40055,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "47940",
+"sido": "경상북도",
+"sigungu": "울릉군",
+"lat": 37.48444,
+"lon": 130.90571,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "48121",
+"sido": "경상남도",
+"sigungu": "창원시 의창구",
+"lat": 35.25565,
+"lon": 128.63489,
+"area_km2": 149.6,
+"area_source": "어림값",
+"radius_km": 6.9
+},
+{
+"code": "48123",
+"sido": "경상남도",
+"sigungu": "창원시 성산구",
+"lat": 35.19841,
+"lon": 128.70279,
+"area_km2": 149.6,
+"area_source": "어림값",
+"radius_km": 6.9
+},
+{
+"code": "48125",
+"sido": "경상남도",
+"sigungu": "창원시 마산합포구",
+"lat": 35.19696,
+"lon": 128.56786,
+"area_km2": 149.6,
+"area_source": "어림값",
+"radius_km": 6.9
+},
+{
+"code": "48127",
+"sido": "경상남도",
+"sigungu": "창원시 마산회원구",
+"lat": 35.22085,
+"lon": 128.57971,
+"area_km2": 149.6,
+"area_source": "어림값",
+"radius_km": 6.9
+},
+{
+"code": "48129",
+"sido": "경상남도",
+"sigungu": "창원시 진해구",
+"lat": 35.13343,
+"lon": 128.71019,
+"area_km2": 149.6,
+"area_source": "어림값",
+"radius_km": 6.9
+},
+{
+"code": "48170",
+"sido": "경상남도",
+"sigungu": "진주시",
+"lat": 35.18022,
+"lon": 128.10771,
+"area_km2": 250,
+"area_source": "종류별 기본값",
+"radius_km": 8.9
+},
+{
+"code": "48220",
+"sido": "경상남도",
+"sigungu": "통영시",
+"lat": 34.85444,
+"lon": 128.43315,
+"area_km2": 250,
+"area_source": "종류별 기본값",
+"radius_km": 8.9
+},
+{
+"code": "48240",
+"sido": "경상남도",
+"sigungu": "사천시",
+"lat": 35.00368,
+"lon": 128.06421,
+"area_km2": 250,
+"area_source": "종류별 기본값",
+"radius_km": 8.9
+},
+{
+"code": "48250",
+"sido": "경상남도",
+"sigungu": "김해시",
+"lat": 35.22857,
+"lon": 128.88936,
+"area_km2": 463,
+"area_source": "어림값",
+"radius_km": 12.1
+},
+{
+"code": "48270",
+"sido": "경상남도",
+"sigungu": "밀양시",
+"lat": 35.50382,
+"lon": 128.74661,
+"area_km2": 250,
+"area_source": "종류별 기본값",
+"radius_km": 8.9
+},
+{
+"code": "48310",
+"sido": "경상남도",
+"sigungu": "거제시",
+"lat": 34.88054,
+"lon": 128.62113,
+"area_km2": 250,
+"area_source": "종류별 기본값",
+"radius_km": 8.9
+},
+{
+"code": "48330",
+"sido": "경상남도",
+"sigungu": "양산시",
+"lat": 35.33499,
+"lon": 129.03727,
+"area_km2": 485,
+"area_source": "어림값",
+"radius_km": 12.4
+},
+{
+"code": "48720",
+"sido": "경상남도",
+"sigungu": "의령군",
+"lat": 35.32224,
+"lon": 128.26169,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "48730",
+"sido": "경상남도",
+"sigungu": "함안군",
+"lat": 35.27243,
+"lon": 128.4065,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "48740",
+"sido": "경상남도",
+"sigungu": "창녕군",
+"lat": 35.54462,
+"lon": 128.49217,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "48820",
+"sido": "경상남도",
+"sigungu": "고성군",
+"lat": 34.97306,
+"lon": 128.32236,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "48840",
+"sido": "경상남도",
+"sigungu": "남해군",
+"lat": 34.8377,
+"lon": 127.89265,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "48850",
+"sido": "경상남도",
+"sigungu": "하동군",
+"lat": 35.06731,
+"lon": 127.75131,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "48860",
+"sido": "경상남도",
+"sigungu": "산청군",
+"lat": 35.41553,
+"lon": 127.87335,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "48870",
+"sido": "경상남도",
+"sigungu": "함양군",
+"lat": 35.52053,
+"lon": 127.72516,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "48880",
+"sido": "경상남도",
+"sigungu": "거창군",
+"lat": 35.68668,
+"lon": 127.9095,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "48890",
+"sido": "경상남도",
+"sigungu": "합천군",
+"lat": 35.56667,
+"lon": 128.16579,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "50110",
+"sido": "제주특별자치도",
+"sigungu": "제주시",
+"lat": 33.49953,
+"lon": 126.53117,
+"area_km2": 978,
+"area_source": "어림값",
+"radius_km": 17.6
+},
+{
+"code": "50130",
+"sido": "제주특별자치도",
+"sigungu": "서귀포시",
+"lat": 33.25406,
+"lon": 126.55956,
+"area_km2": 871,
+"area_source": "어림값",
+"radius_km": 16.7
+},
+{
+"code": "51110",
+"sido": "강원특별자치도",
+"sigungu": "춘천시",
+"lat": 37.8814,
+"lon": 127.72977,
+"area_km2": 1116,
+"area_source": "어림값",
+"radius_km": 18.8
+},
+{
+"code": "51130",
+"sido": "강원특별자치도",
+"sigungu": "원주시",
+"lat": 37.34205,
+"lon": 127.9201,
+"area_km2": 868,
+"area_source": "어림값",
+"radius_km": 16.6
+},
+{
+"code": "51150",
+"sido": "강원특별자치도",
+"sigungu": "강릉시",
+"lat": 37.75211,
+"lon": 128.87591,
+"area_km2": 1040,
+"area_source": "어림값",
+"radius_km": 18.2
+},
+{
+"code": "51170",
+"sido": "강원특별자치도",
+"sigungu": "동해시",
+"lat": 37.52474,
+"lon": 129.1143,
+"area_km2": 250,
+"area_source": "종류별 기본값",
+"radius_km": 8.9
+},
+{
+"code": "51190",
+"sido": "강원특별자치도",
+"sigungu": "태백시",
+"lat": 37.16401,
+"lon": 128.98573,
+"area_km2": 250,
+"area_source": "종류별 기본값",
+"radius_km": 8.9
+},
+{
+"code": "51210",
+"sido": "강원특별자치도",
+"sigungu": "속초시",
+"lat": 38.20689,
+"lon": 128.59194,
+"area_km2": 250,
+"area_source": "종류별 기본값",
+"radius_km": 8.9
+},
+{
+"code": "51230",
+"sido": "강원특별자치도",
+"sigungu": "삼척시",
+"lat": 37.4499,
+"lon": 129.16511,
+"area_km2": 250,
+"area_source": "종류별 기본값",
+"radius_km": 8.9
+},
+{
+"code": "51720",
+"sido": "강원특별자치도",
+"sigungu": "홍천군",
+"lat": 37.69717,
+"lon": 127.88868,
+"area_km2": 1818,
+"area_source": "어림값",
+"radius_km": 24.1
+},
+{
+"code": "51730",
+"sido": "강원특별자치도",
+"sigungu": "횡성군",
+"lat": 37.49178,
+"lon": 127.98507,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "51750",
+"sido": "강원특별자치도",
+"sigungu": "영월군",
+"lat": 37.18369,
+"lon": 128.46178,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "51760",
+"sido": "강원특별자치도",
+"sigungu": "평창군",
+"lat": 37.37078,
+"lon": 128.39016,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "51770",
+"sido": "강원특별자치도",
+"sigungu": "정선군",
+"lat": 37.38058,
+"lon": 128.66081,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "51780",
+"sido": "강원특별자치도",
+"sigungu": "철원군",
+"lat": 38.14679,
+"lon": 127.31338,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "51790",
+"sido": "강원특별자치도",
+"sigungu": "화천군",
+"lat": 38.10618,
+"lon": 127.70815,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "51800",
+"sido": "강원특별자치도",
+"sigungu": "양구군",
+"lat": 38.11,
+"lon": 127.98995,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "51810",
+"sido": "강원특별자치도",
+"sigungu": "인제군",
+"lat": 38.06971,
+"lon": 128.17035,
+"area_km2": 1645,
+"area_source": "어림값",
+"radius_km": 22.9
+},
+{
+"code": "51820",
+"sido": "강원특별자치도",
+"sigungu": "고성군",
+"lat": 38.38059,
+"lon": 128.46787,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "51830",
+"sido": "강원특별자치도",
+"sigungu": "양양군",
+"lat": 38.07551,
+"lon": 128.61908,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "52111",
+"sido": "전북특별자치도",
+"sigungu": "전주시 완산구",
+"lat": 35.81224,
+"lon": 127.1198,
+"area_km2": 103.0,
+"area_source": "어림값",
+"radius_km": 5.7
+},
+{
+"code": "52113",
+"sido": "전북특별자치도",
+"sigungu": "전주시 덕진구",
+"lat": 35.8294,
+"lon": 127.13429,
+"area_km2": 103.0,
+"area_source": "어림값",
+"radius_km": 5.7
+},
+{
+"code": "52130",
+"sido": "전북특별자치도",
+"sigungu": "군산시",
+"lat": 35.96747,
+"lon": 126.73684,
+"area_km2": 250,
+"area_source": "종류별 기본값",
+"radius_km": 8.9
+},
+{
+"code": "52140",
+"sido": "전북특별자치도",
+"sigungu": "익산시",
+"lat": 35.94872,
+"lon": 126.95786,
+"area_km2": 250,
+"area_source": "종류별 기본값",
+"radius_km": 8.9
+},
+{
+"code": "52180",
+"sido": "전북특별자치도",
+"sigungu": "정읍시",
+"lat": 35.56985,
+"lon": 126.856,
+"area_km2": 250,
+"area_source": "종류별 기본값",
+"radius_km": 8.9
+},
+{
+"code": "52190",
+"sido": "전북특별자치도",
+"sigungu": "남원시",
+"lat": 35.41636,
+"lon": 127.3904,
+"area_km2": 250,
+"area_source": "종류별 기본값",
+"radius_km": 8.9
+},
+{
+"code": "52210",
+"sido": "전북특별자치도",
+"sigungu": "김제시",
+"lat": 35.80358,
+"lon": 126.88065,
+"area_km2": 250,
+"area_source": "종류별 기본값",
+"radius_km": 8.9
+},
+{
+"code": "52710",
+"sido": "전북특별자치도",
+"sigungu": "완주군",
+"lat": 35.90481,
+"lon": 127.16212,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "52720",
+"sido": "전북특별자치도",
+"sigungu": "진안군",
+"lat": 35.79177,
+"lon": 127.42487,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "52730",
+"sido": "전북특별자치도",
+"sigungu": "무주군",
+"lat": 36.00684,
+"lon": 127.66081,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "52740",
+"sido": "전북특별자치도",
+"sigungu": "장수군",
+"lat": 35.64784,
+"lon": 127.52129,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "52750",
+"sido": "전북특별자치도",
+"sigungu": "임실군",
+"lat": 35.61785,
+"lon": 127.28909,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "52770",
+"sido": "전북특별자치도",
+"sigungu": "순창군",
+"lat": 35.37443,
+"lon": 127.13739,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "52790",
+"sido": "전북특별자치도",
+"sigungu": "고창군",
+"lat": 35.4357,
+"lon": 126.70212,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+},
+{
+"code": "52800",
+"sido": "전북특별자치도",
+"sigungu": "부안군",
+"lat": 35.73166,
+"lon": 126.73301,
+"area_km2": 500,
+"area_source": "종류별 기본값",
+"radius_km": 12.6
+}
+]

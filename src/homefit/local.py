@@ -14,11 +14,14 @@ class KakaoLocal(KakaoMaps):
         return {"code": str(legal["code"])[:5], "name": f"{sido} {sigungu}".strip(), "sido": sido,
                 "sigungu": sigungu, "retrieved_at": at, "sample_point": point.model_dump()}
 
-    async def category(self, point, code, radius):
-        data, at = await self.get("/v2/local/search/category.json", {
-            "category_group_code": code, "x": point.longitude, "y": point.latitude,
-            "radius": radius, "sort": "distance", "size": 15,
-        })
+    async def category(self, point, code, radius, query=None):
+        """query가 있으면 키워드 검색을 같은 카테고리로 좁혀 쓴다(예: 병원 중 '소아청소년과')."""
+        params = {"category_group_code": code, "x": point.longitude, "y": point.latitude,
+                  "radius": radius, "sort": "distance", "size": 15}
+        if query:
+            params["query"] = query
+        path = "/v2/local/search/keyword.json" if query else "/v2/local/search/category.json"
+        data, at = await self.get(path, params)
         total = data.get("meta", {}).get("total_count")
         if not isinstance(total, int):
             raise MapError("INVALID_MAP_RESPONSE", "시설 검색 결과의 개수를 확인할 수 없습니다.")

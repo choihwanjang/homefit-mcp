@@ -167,14 +167,21 @@ function renderCard(item, conditions) {
   main.append(commute, price);
   const life = element("div", "life-metrics");
   const data = item.life || {};
-  [["mart_1km", "마트 1km"], ["convenience_500m", "편의점 500m"], ["daycare_500m", "어린이집·유치원 500m"]].forEach(([key, label]) => {
+  [["convenience_500m", "편의점 500m"], ["daycare_500m", "어린이집·유치원 500m"]].forEach(([key, label]) => {
     if (data[key]) smallMetric(life, label, data[key].status === "verified" ? `${data[key].count}곳` : "미확인");
   });
   if (data.nearest_station && data.nearest_station.nearest) {
     const station = data.nearest_station.nearest;
     smallMetric(life, station.name, `직선 ${station.straight_distance_m}m`);
   }
-  if (data.pediatrics) smallMetric(life, "동일 시군구 소아과 1km", data.pediatrics.status === "verified" ? `${data.pediatrics.count_1km}곳` : "미확인");
+  const around = (found) => {
+    if (!found || found.status !== "verified" || found.count_far === undefined) return "미확인";
+    if (!found.count_far) return "2km 안 없음";
+    if (found.count_near === 0) return `1km 없음 · 가장 가까운 ${(found.nearest_m / 1000).toFixed(1)}km · 2km ${found.count_far}곳`;
+    return `1km ${found.count_near ?? `${found.count_near_min}+`}곳 · 2km ${found.count_far}곳`;
+  };
+  if (data.mart) smallMetric(life, "마트", around(data.mart));
+  if (data.pediatrics_map) smallMetric(life, "소아청소년과", around(data.pediatrics_map));
   if (data.elementary && data.elementary.name) smallMetric(life, "인근 초등학교", data.elementary.name);
   if (!life.childNodes.length) smallMetric(life, "생활 인프라", "확인 정보 없음");
   const bottom = element("div", "card-bottom");
@@ -202,7 +209,7 @@ function renderCard(item, conditions) {
   evidence.append(safeLink("실거래 데이터 출처", item.price.source_url));
   details.append(evidence);
   const links = element("div", "card-links");
-  links.append(safeLink("Google Maps", item.links.google_map), safeLink("매물 검색", item.links.naver_land_search));
+  links.append(safeLink("Google Maps", item.links.google_map), safeLink("네이버 부동산 지도", item.links.naver_land_map));
   bottom.append(details, links);
   card.append(top, main, life, bottom);
   return card;

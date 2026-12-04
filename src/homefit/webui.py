@@ -7,7 +7,7 @@ from pathlib import Path
 from pydantic import ValidationError
 from starlette.responses import FileResponse, JSONResponse, Response
 
-from .conditions import HomeConditions
+from .conditions import HomeConditions, explain_errors
 
 WEB_DIR = Path(__file__).parent / "web"
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
@@ -63,11 +63,7 @@ def mount_web(app, run_search, server_info):
         try:
             conditions = HomeConditions.model_validate(json.loads(body))
         except (ValueError, ValidationError) as error:
-            if isinstance(error, ValidationError):
-                fields = [{"field": ".".join(map(str, item["loc"])), "message": item["msg"]}
-                          for item in error.errors(include_input=False, include_url=False)]
-            else:
-                fields = []
+            fields = explain_errors(error) if isinstance(error, ValidationError) else []
             return JSONResponse({"status": "error", "error": {"code": "INVALID_INPUT",
                 "message": "입력한 조건을 확인해 주세요.", "fields": fields}}, status_code=422)
         if search_lock.locked():
