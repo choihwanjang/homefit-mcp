@@ -47,7 +47,7 @@ src/homefit/
   webui.py, web/         로컬 테스트 화면(127.0.0.1 전용)
 tools/             자료 가공 스크립트(build_sigungu, warm_region_index, 학군: build_school_zones, warm_school_facts, data_check_schools, schoolinfo_columns)
 builder/           빌더 쪽 지시문·양식·스키마·설계 문서 (builder/README.md 참고)
-docs/              기획서 docx와 문서 지도
+docs/              문서 지도 (기획서 docx는 저장소에 올리지 않음)
 tests/             pytest (외부 API는 합성 응답으로 대체)
 ```
 
@@ -113,4 +113,4 @@ tests/             pytest (외부 API는 합성 응답으로 대체)
 2. 스키마가 바뀌었으면 `builder/conditions.schema.json`을 다시 만든다(`HomeConditions.model_json_schema()`).
 3. `builder/server_changes.md`에 버전별 변경을 적는다. 응답 필드, 빌더 쪽에서 할 일까지 적는다.
 4. 빌더 지시문(`builder/agent_system_prompt.txt`)과 실제 빌더 설정을 맞춘다.
-5. 기획서 docx 새 버전을 만든다.
+5. 기획서 docx 새 버전을 만든다(저장소에는 올리지 않는다).
