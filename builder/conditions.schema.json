@@ -323,6 +323,19 @@
       "minimum": 1,
       "title": "Top K",
       "type": "integer"
+    },
+    "school_focus": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "사용자가 학군·교육·학교가 중요하다고 직접 말했을 때만 true. 말하지 않았으면 넣지 않음. 중학교 졸업생 진학 현황 줄을 보여 줄지에만 쓰고 동네 순위에는 쓰지 않음",
+      "title": "School Focus"
     }
   },
   "required": [

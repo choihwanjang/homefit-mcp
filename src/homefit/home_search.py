@@ -22,7 +22,7 @@ from .report import attach_burden, render
 from .tradeoffs import compute_tradeoffs, empty_hint
 from .units import half_up, move_word, span
 
-RULES_VERSION = 2   # 판정·순위 규칙의 판 번호. 결과 캐시 키에 들어가 규칙이 바뀌면 옛 결과가 나가지 않는다.
+RULES_VERSION = 3   # 판정·순위 규칙의 판 번호. 결과 캐시 키에 들어가 규칙이 바뀌면 옛 결과가 나가지 않는다.
 PUBLIC_PARALLEL = 6    # 실거래 조회를 한 번에 몇 개씩 부를지. 캐시가 빈 첫 실행 시간을 줄인다.
 GEOCODE_PARALLEL = 8   # 단지 주소 → 좌표
 LIFE_PARALLEL = 5      # 최종 동네의 생활 시설
@@ -451,6 +451,10 @@ class Searcher:
             "best_complex": dong["complexes"][best]["name"],
             "commute_ok_complexes": len(ok), "commute_measured_complexes": len(measures),
             "coordinates": {"longitude": point.longitude, "latitude": point.latitude},
+            # 통학구역을 찾을 대표 단지 좌표(기준 단지가 첫째). 내부 계산용이라 응답에는 싣지 않는다.
+            "_complex_points": [{"name": dong["complexes"][i]["name"], "longitude": measures[i]["point"].longitude,
+                                 "latitude": measures[i]["point"].latitude}
+                                for i in [best, *sorted(k for k in measures if k != best)]],
             "links": {"google_map": "https://www.google.com/maps/search/?api=1&query="
                                     + quote(full_place_name(dong["sido"], dong["sigungu"], dong["dong"])),
                       # 대표 단지 좌표로 네이버 부동산 지도를 연다(동네 이름 검색은 '결과 없음'이 뜬다).
@@ -501,7 +505,7 @@ def month_label(month: str) -> str:
 
 
 async def search(conditions: HomeConditions, maps, routes, public, *, now=None, max_regions=10,
-                 max_geocode_dongs=40, max_routed_dongs=20):
+                 max_geocode_dongs=40, max_routed_dongs=20, schoolinfo=None):
     raw_conditions = conditions
     conditions, assumptions, arrivals = conditions.normalized(now)
     months = recent_months(now)
@@ -619,7 +623,8 @@ async def search(conditions: HomeConditions, maps, routes, public, *, now=None, 
 
     async def life_of(item):
         point = ResolvedLocation(name=item["name"], **item["coordinates"], resolution="동네 대표 단지 위치")
-        return await collect_life(point, {"sido": item["sido"], "sigungu": item["sigungu"]}, conditions, maps, public)
+        return await collect_life(point, {"sido": item["sido"], "sigungu": item["sigungu"], "code": item.get("region_code")},
+                                  conditions, maps, public, schoolinfo, item.get("_complex_points"))
 
     lives = await gather_limited([lambda item=item: life_of(item) for item in results], LIFE_PARALLEL)
     for item, life in zip(results, lives, strict=True):
@@ -631,6 +636,11 @@ async def search(conditions: HomeConditions, maps, routes, public, *, now=None, 
     for item in results:
         if item["region_code"] in failed_months:
             item["fetch_gap_months"] = sorted(set(failed_months[item["region_code"]]))
+    school_mode = any((item.get("life") or {}).get("school") for item in results)
+    refine = refine_hints(raw_conditions, conditions, no_solid_fit=solid_fits_of(results) == 0)
+    if school_mode and len(refine) < 3 and any(
+            set(((item.get("life") or {}).get("school") or {}).get("plan") or {}) == {"elem_line"} for item in results):
+        refine.append("아이 계획이나 아이 시기를 적으면 통학구역 학교의 학생 수와 중학교군도 보여 드려요.")
     fits = sum(1 for item in results if item["fits"])
     solid_fits = sum(1 for item in results if item["fits"] and item["evidence"] in SOLID)
     exclusions = exclusion_totals(complexes, conditions)
@@ -649,8 +659,7 @@ async def search(conditions: HomeConditions, maps, routes, public, *, now=None, 
         "assumptions": assumptions, "conditions": conditions.model_dump(mode="json"), "months": months,
         "results": results, "fits_count": fits, "solid_fits_count": solid_fits, "unverified": unverified,
         "tradeoffs": tradeoffs, "empty_hint": empty, "place_warnings": place_warnings,
-        "what_if": what_if(all_measured, conditions), "refine": refine_hints(raw_conditions, conditions,
-                                                                             no_solid_fit=solid_fits == 0),
+        "what_if": what_if(all_measured, conditions), "refine": refine,
         "budget_given": conditions.budget_given,
         "stats": {"regions": len(regions), "reachable_regions": plan.reachable_count or len(regions),
                   "region_method": plan.method, "second_ring": second_ring,
@@ -671,13 +680,19 @@ async def search(conditions: HomeConditions, maps, routes, public, *, now=None, 
             "통근은 동네 대표 단지 1~3곳에서 Google Routes 지정 도착 시각 예상시간으로 각각 잰 값이며 동네 안 위치에 따라 다릅니다.",
             "생활 시설 반경은 대표 단지에서의 직선거리입니다. 초등학교 도보 분은 참고 추정이며 배정 학교가 아닙니다.",
         ],
-        "attribution": "통근: Google Maps / 주소·시설: Kakao Local / 실거래·병의원·상권: 각 공공데이터 제공기관",
+        "attribution": ("통근: Google Maps / 주소·시설: Kakao Local / 실거래·병의원·상권: 각 공공데이터 제공기관"
+                        + (" / 통학구역·학교군: 한국교육시설안전원 학구도 / 학교 현황: 학교알리미(한국교육학술정보원)"
+                           if school_mode else "")),
         "generated_at": datetime.now(UTC).isoformat(),
         "rules_version": RULES_VERSION,
     }
     attach_burden(result, conditions.assets_man)
     result["report_markdown"] = render(result)
     return result
+
+
+def solid_fits_of(results) -> int:
+    return sum(1 for item in results if item["fits"] and item["evidence"] in SOLID)
 
 
 async def attach_return_trips(results, conditions, workplaces, routes, unverified):

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from . import schools as school_data
 from .kakao import MapError
 from .models import ResolvedLocation, haversine_m
 
@@ -67,7 +68,9 @@ def nearest_school(result, word):
             "basis": "직선거리÷67m/분의 참고 추정·보행경로와 배정 학교 아님"}
 
 
-async def collect_life(center, region, conditions, maps, public):
+async def collect_life(center, region, conditions, maps, public, schoolinfo=None, complexes=None):
+    """complexes: 대표 단지 좌표 [{name, longitude, latitude}] (첫째가 기준 단지). 통학구역 찾기에 쓴다.
+    schoolinfo: 학교알리미 공시 값 읽기(SchoolInfo). 둘 다 없어도 동작한다."""
     result = {}
     async def category(name, code, radius, query=None):
         try:
@@ -105,7 +108,14 @@ async def collect_life(center, region, conditions, maps, public):
             await category("daycare_500m", "PS3", 500)
         if "academy" in plan:
             await category("academy_1km", "AC5", 1000)
-        if plan & {"elementary", "middle"}:
+        zones = school_data.get_zone_db() if plan & {"elementary", "middle"} else None
+        school_plan = school_data.school_plan(conditions, plan) if zones else {}
+        if zones and school_plan:
+            # 통학구역 자료가 있으면 카카오로 가까운 학교를 찾지 않는다(통학구역과 다를 수 있다). 외부 호출 없음.
+            points = complexes or [{"name": getattr(center, "name", ""), "longitude": center.longitude,
+                                    "latitude": center.latitude}]
+            result["school"] = await school_data.school_summary(zones, points, school_plan, region.get("code"), schoolinfo)
+        elif plan & {"elementary", "middle"}:
             await category("schools_1km", "SC4", 1000)
             if "elementary" in plan:
                 result["elementary"] = nearest_school(result, "초등학교")

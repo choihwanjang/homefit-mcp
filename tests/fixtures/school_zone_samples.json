@@ -1,0 +1,4 @@
+{
+  "_설명": "tools/build_school_zones.py가 가공 끝에 확인하는 표본 좌표(시도별 1곳 이상, 20곳 안팎). 실제 학구도 자료를 받은 뒤 학구도안내서비스(schoolzone.emac.kr)에서 확인한 값으로 채운다. 비어 있으면 표본 검사는 건너뛴다. 항목: name, lon, lat, elementary(통학구역 초등학교 이름 목록), middle_count(중학교군 학교 수), high(평준화·비평준화·없음) 중 알고 있는 것만 적는다.",
+  "samples": []
+}

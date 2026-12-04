@@ -378,6 +378,17 @@ def clean_conditions(data: dict, notes: list[str]) -> dict:
             data["top_k"] = max(1, min(8, int(digits[0])))
         else:
             del data["top_k"]
+    if "school_focus" in data:
+        given = data["school_focus"]
+        text = str(given).strip().lower()
+        if isinstance(given, bool):
+            pass
+        elif text in ("true", "yes", "y", "1", "예", "네", "맞음", "중요"):
+            data["school_focus"] = True
+        elif text in ("false", "no", "n", "0", "아니오", "아니요", "no_answer", "") or given is None:
+            data["school_focus"] = None
+        else:
+            data["school_focus"] = None   # 읽을 수 없으면 말하지 않은 것으로 본다(진로 줄은 내지 않는 쪽이 안전하다)
     return data
 
 
@@ -490,6 +501,9 @@ class HomeConditions(StrictModel):
     region_queries: list[str] | None = Field(default=None, min_length=1, max_length=12,
         description="찾을 지역을 사용자가 직접 정했을 때만 넣음(예: [\"서울 성동구\"]). 비우면 자주 가는 곳 주변에서 찾음")
     top_k: int = Field(default=5, ge=1, le=8, description="보여 줄 동네 수. 사용자가 직접 말했을 때만 넣음(기본 5)")
+    school_focus: bool | None = Field(default=None,
+        description="사용자가 학군·교육·학교가 중요하다고 직접 말했을 때만 true. 말하지 않았으면 넣지 않음. "
+                    "중학교 졸업생 진학 현황 줄을 보여 줄지에만 쓰고 동네 순위에는 쓰지 않음")
     _notes: list[str] = PrivateAttr(default_factory=list)
 
     @model_validator(mode="wrap")
@@ -680,7 +694,7 @@ FIELD_NAMES = {"workplaces": "자주 가는 곳", "query": "장소 이름", "lab
                "deposit_max_man": "보증금(예산)", "rent_max_man": "월세", "assets_man": "모아 둔 돈", "area_m2": "크기",
                "house_types": "주택 유형", "priority": "통근 기준", "family": "아이 정보", "stage": "아이 시기",
                "kids": "자녀", "household": "가구", "arrival_date": "기준 날짜", "leave_time": "끝나는 시각", "region_queries": "찾을 지역",
-               "top_k": "보여 줄 동네 수"}
+               "top_k": "보여 줄 동네 수", "school_focus": "학교가 중요한지"}
 
 
 def field_name(loc: tuple) -> str:

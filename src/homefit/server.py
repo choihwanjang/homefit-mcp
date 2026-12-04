@@ -30,6 +30,8 @@ from .kakao import MapError
 from .local import KakaoLocal
 from .public_data import PublicData
 from .report import render, split_report
+from .schoolinfo import SchoolInfo
+from .schools import get_zone_db, zones_path
 from .webui import is_local_ui_request, mount_web
 
 PROJECT_DIR = Path(__file__).resolve().parents[2]
@@ -38,7 +40,7 @@ for logger_name in ("httpx", "httpcore", "httpx2", "httpcore2"):
     logging.getLogger(logger_name).setLevel(logging.WARNING)
 log = logging.getLogger("homefit")
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 INSTRUCTIONS = (
     "출퇴근·통학 조건과 전월세 예산으로 살 만한 동네(법정동)를 추천하는 도구입니다. "
     "search_homes(조건 객체) 또는 search_homes_text(조건 JSON 글)를 입력 하나에 한 번만 호출하세요. "
@@ -79,18 +81,30 @@ def clear_caches():
         cache.clear()
 
 
+def school_zones_status() -> dict[str, Any]:
+    """통학구역 자료가 있는지와 기준일. 파일을 열어 보기만 하고 외부 호출은 없다."""
+    db = get_zone_db()
+    if db is None:
+        return {"loaded": False, "path": str(zones_path())}
+    return {"loaded": True, "source_date": db.meta.get("source_date"), "zones": len(db.zones),
+            "schools": len(db.schools), "has_elementary_zone": db.has_zone("초등통학구역")}
+
+
 def get_server_info() -> dict[str, Any]:
     """서버 연결 상태·지도 키 설정 여부·지원 범위를 확인합니다. 외부 API를 호출하지 않습니다."""
     return {"name": "HomeFit Maps", "version": VERSION, "keys_configured": {
                 "kakao_local": bool(os.getenv("KAKAO_REST_API_KEY")),
                 "google_routes": bool(os.getenv("GOOGLE_PLACES_API_KEY") or os.getenv("GOOGLE_MAPS_API_KEY")),
-                "public_data": bool(os.getenv("DATA_GO_KR_SERVICE_KEY"))},
+                "public_data": bool(os.getenv("DATA_GO_KR_SERVICE_KEY")),
+                "schoolinfo": bool(os.getenv("SCHOOLINFO_API_KEY"))},
+            "school_zones": school_zones_status(),
             "supported_transport": "public_transit_with_arrival_time", "public_contract_budget_supported": True,
             "live_listings_supported": False,
             "search_tools": ["search_homes", "search_homes_text", "search_homes_report"],
             "rules_version": RULES_VERSION, "pipe_limit": PIPE_LIMIT, "plain_response": PLAIN_RESPONSE,
             "memory_cache": {"results": len(RESULT_CACHE), "routes": len(ROUTE_CACHE), "kakao": len(KAKAO_CACHE)},
-            "providers": ["Kakao Local", "Google Routes", "국토교통부", "국립중앙의료원", "소상공인시장진흥공단"]}
+            "providers": ["Kakao Local", "Google Routes", "국토교통부", "국립중앙의료원", "소상공인시장진흥공단",
+                          *(["한국교육시설안전원 학구도", "학교알리미"] if get_zone_db() is not None else [])]}
 
 
 # ---------------------------------------------------------------------------
@@ -153,7 +167,11 @@ async def _run_search(conditions: HomeConditions) -> dict[str, Any]:
             # 1인가구는 주택 유형 3종 × 시군구 8곳 × 3개월 = 72회가 기본이고 1,000건이 넘는 응답은 쪽마다 1회씩 더 든다.
             public = await stack.enter_async_context(PublicData(os.getenv("DATA_GO_KR_SERVICE_KEY", ""), cache,
                                                                 max_calls=300))
-            return await search(conditions, maps, routes, public)
+            # 학교알리미는 통학구역 자료가 있을 때만 쓴다. 자료도 키도 없으면 외부로 나가지 않는다.
+            extra = {}
+            if get_zone_db() is not None:
+                extra["schoolinfo"] = await stack.enter_async_context(SchoolInfo(os.getenv("SCHOOLINFO_API_KEY", ""), cache))
+            return await search(conditions, maps, routes, public, **extra)
     except MapError as error:
         log.warning("search failed: %s %s", error.code, error.message)
         return {"status": "error", "error": error.as_dict(), "results": []}

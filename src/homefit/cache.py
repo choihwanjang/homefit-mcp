@@ -17,6 +17,11 @@ class PublicCache:
             db.execute("CREATE TABLE IF NOT EXISTS region_index (code TEXT, house_type TEXT, deal TEXT, area_band TEXT,"
                        " month TEXT, q25 REAL, median REAL, deals INTEGER, dep_q25 REAL,"
                        " PRIMARY KEY (code, house_type, deal, area_band, month))")
+            # 학교알리미 공시 값(학교마다 한 줄)과 '어느 시군구·학교급을 언제 받았는지' 표시. 학생 수 같은 공시 사실만 담는다.
+            db.execute("CREATE TABLE IF NOT EXISTS school_facts (school_code TEXT, level TEXT, year INTEGER, round TEXT,"
+                       " payload_json TEXT, fetched_at REAL, PRIMARY KEY (school_code, level))")
+            db.execute("CREATE TABLE IF NOT EXISTS school_facts_fetch (region TEXT, level TEXT, year INTEGER,"
+                       " source TEXT, fetched_at REAL, PRIMARY KEY (region, level))")
 
     def connect(self):
         return sqlite3.connect(self.path, timeout=10)
@@ -71,6 +76,43 @@ class PublicCache:
                 values = [r[1] for r in rows if r[0] == newest]
                 out[code] = "ok" if min(values) <= limit else "over"
         return out
+
+    # --- 학교알리미 공시 값 ---------------------------------------------------------------
+    def facts_get(self, level, codes):
+        """{학교코드: payload dict}. 없는 코드는 빠진다."""
+        codes = list(codes)
+        if not codes:
+            return {}
+        with self.connect() as db:
+            rows = db.execute(
+                f"SELECT school_code, payload_json FROM school_facts WHERE level=? AND school_code IN "
+                f"({','.join('?' * len(codes))})", (level, *codes)).fetchall()
+        return {code: json.loads(payload) for code, payload in rows}
+
+    def facts_put(self, level, year, rows, source="lazy"):
+        """rows: {학교코드: payload}. 한 학교는 한 줄만 남기고 새 값으로 바꾼다."""
+        now = time.time()
+        with self.connect() as db:
+            db.executemany("INSERT OR REPLACE INTO school_facts VALUES (?, ?, ?, ?, ?, ?)",
+                           [(code, level, year, source, json.dumps(payload, ensure_ascii=False), now)
+                            for code, payload in rows.items()])
+
+    def facts_mark(self, region, level, year, source="lazy"):
+        with self.connect() as db:
+            db.execute("INSERT OR REPLACE INTO school_facts_fetch VALUES (?, ?, ?, ?, ?)",
+                       (region, level, year, source, time.time()))
+
+    def facts_marker(self, region, level):
+        with self.connect() as db:
+            row = db.execute("SELECT year, source, fetched_at FROM school_facts_fetch WHERE region=? AND level=?",
+                             (region, level)).fetchone()
+        return {"year": row[0], "source": row[1], "fetched_at": row[2]} if row else None
+
+    def facts_all(self, level):
+        """(school_code, payload) 전부. 학구도 학교와 잇는 도구가 쓴다."""
+        with self.connect() as db:
+            rows = db.execute("SELECT school_code, payload_json FROM school_facts WHERE level=?", (level,)).fetchall()
+        return [(code, json.loads(payload)) for code, payload in rows]
 
 
 class MemoryCache:

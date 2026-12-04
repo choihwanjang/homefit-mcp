@@ -1,6 +1,6 @@
 # HomeFit MCP
 
-출퇴근·통학 시간과 전월세 예산으로 "어느 동네부터 볼지"를 알려 주는 MCP 서버입니다. 서버 버전은 v0.4.0입니다.
+출퇴근·통학 시간과 전월세 예산으로 "어느 동네부터 볼지"를 알려 주는 MCP 서버입니다. 서버 버전은 v0.5.0입니다.
 
 - 팀원 Claude가 지킬 규칙은 [CLAUDE.md](CLAUDE.md)에 있습니다. 이 문서에는 옮겨 적지 않았습니다.
 - 문서 지도는 [docs/README.md](docs/README.md)입니다.
@@ -135,6 +135,14 @@ DATA_GO_KR_SERVICE_KEY=
 | 국립중앙의료원 병의원 찾기 | 소아과·진료시간 | [15000736](https://www.data.go.kr/data/15000736/openapi.do) |
 | 소상공인시장진흥공단 상가정보 | 주변 가게 수 | [15012005](https://www.data.go.kr/data/15012005/openapi.do) |
 
+### 학군(통학구역) 자료와 학교알리미 키 (선택)
+
+학교 항목은 아래 자료가 있을 때만 켜지고, 없으면 예전처럼 카카오로 가까운 학교를 찾아 보여 줍니다(오류 없음).
+
+- **학교알리미 OpenAPI 인증키**: 학교알리미(schoolinfo.go.kr) 로그인 뒤 OpenAPI 메뉴에서 신청하고(무료, 호출 한도 없음), `.env`에 `SCHOOLINFO_API_KEY=`로 넣습니다. 출처 표시(보고서에 자동으로 들어감)가 조건입니다.
+- **학구도 파일**: 공공데이터포털의 한국교육시설안전원 파일데이터(초등학교통학구역·중학교학교군·고등학교학교군·고등학교비평준화지역 SHP, 초중등학교위치·학교학구도연계정보 CSV)를 압축째 `data/raw/school_zones/`에 넣습니다. 활용신청은 필요 없습니다.
+- 가공 명령 순서와 점검은 [builder/server_changes.md](builder/server_changes.md) 17장에 있습니다(`tools/warm_school_facts.py` → `tools/build_school_zones.py` → `tools/data_check_schools.py`).
+
 ## 6. 환경변수
 
 | 이름 | 기본 | 뜻 |
@@ -154,6 +162,8 @@ DATA_GO_KR_SERVICE_KEY=
 | `HOMEFIT_PIPE_LIMIT` | 0 | 보고서 한 조각의 최대 글자 수. 0이면 나누지 않음 |
 | `HOMEFIT_PIPE_MODE` | items | 조각 전달 방식. `items`는 content 항목 여러 개, `parts`는 `part`/`of`로 여러 번 호출 |
 | `HOMEFIT_PLAIN_RESPONSE` | 끔 | `1`이면 검색 도구가 content만 돌려주고 끝에 상태 한 줄을 붙임 |
+| `SCHOOLINFO_API_KEY` | (없음) | 학교알리미 인증키. 없으면 표에 없는 시군구의 학생 수 등을 그 자리에서 받지 않음 |
+| `HOMEFIT_SCHOOL_ZONES_PATH` | `src/homefit/data/school_zones.sqlite3` | 가공한 통학구역 자료. 없으면 가까운 학교 방식으로 동작(로그에 경고) |
 
 메모리 캐시는 서버를 다시 켜면 비워집니다. 사용자 장소가 들어 있어 디스크에는 쓰지 않습니다. `HOMEFIT_PIPE_*`와 `HOMEFIT_PLAIN_RESPONSE`는 빌더의 길이 제한 대응용이고, 측정 방법은 [builder/server_changes.md](builder/server_changes.md) 11장에 있습니다.
 
@@ -189,12 +199,15 @@ DATA_GO_KR_SERVICE_KEY=
 |---|---|---|
 | 공공 실거래 | 30일 | 디스크 (`HOMEFIT_CACHE_PATH`) |
 | 병의원·상가 | 7일 | 디스크 |
+| 학교알리미 공시 값 | 미리 받은 값 200일, 그 자리에서 받은 값 30일 | 디스크 (`school_facts` 표) |
 | 검색 결과, Google 경로 값, 카카오 응답 | 6시간 | 메모리 |
 
 - 일부를 조회하지 못한 결과는 10분만 기억하고 다시 조회합니다. 오류는 저장하지 않습니다.
 - 후보 지역은 `src/homefit/data/sigungu.json`(시군구 252곳의 좌표·면적·반경)에서 고르고, 시세 색인으로 순서를 정합니다. 색인은 검색이 실거래를 받을 때마다 저절로 채워지며 순서를 정하는 데만 씁니다.
 - `python tools/warm_region_index.py --limit 60`: 색인을 미리 채웁니다. 공공 API 호출이 들므로 `--limit`으로 횟수를 막고 조금씩 돌립니다. `--dry-run`은 호출 없이 빈 개수만 셉니다. `--sido`, `--types`로 범위를 좁힐 수 있습니다.
 - `python tools/build_sigungu.py`: `sigungu.json`을 다시 만듭니다. 카카오 주소 검색을 부르며 보통 한 번만 돌립니다. `--areas 파일.csv`로 실제 면적을 덮어쓸 수 있습니다. 면적 일부는 어림값입니다.
+- `python tools/warm_school_facts.py`: 학교알리미 공시 값(전교생·학급당 학생 수·돌봄교실)을 전국 시군구별로 미리 받습니다(무료, 약 1,300회). `--dry-run`으로 횟수만 셀 수 있습니다.
+- `python tools/build_school_zones.py`: 학구도 원본 파일을 서버가 읽는 `school_zones.sqlite3`로 가공합니다(인터넷 호출 없음). 검사에 걸리면 기존 파일을 바꾸지 않습니다. `python tools/data_check_schools.py`로 결과를 점검합니다.
 - 배포 뒤에는 대표 시나리오를 한 번 돌려 캐시를 채우고, 같은 조건을 다시 돌려 `cached`가 `true`인지 봅니다.
 
 ## 9. 한계

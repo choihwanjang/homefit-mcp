@@ -10,6 +10,7 @@ import re
 from datetime import date
 from decimal import Decimal
 
+from .school_report import basis_line, school_cell, school_points, school_section
 from .units import RANGE_MARK, half_up, move_word, span, time_word
 
 DISCLAIMER = ("> 동네 시세는 현재 매물이 아니라 최근 신규 계약의 분포입니다. 실제 매물은 네이버 부동산 링크에서 확인하세요. "
@@ -124,6 +125,10 @@ def life_text(life: dict | None) -> str:
         if hours.get("status") in ("verified", "partial") and hours.get("sun") is not None:
             ped += f"(일요일 진료 확인 {hours['sun']}곳)"
         parts.append(ped)
+    if life.get("school"):
+        cell = school_cell(life["school"])
+        if cell:
+            parts.append(cell)
     for key in ("elementary", "middle_school"):
         school = life.get(key)
         if school and school.get("walk_min_estimate") is not None:
@@ -429,9 +434,9 @@ LIFE_LABELS = (("mart", "마트"), ("nearest_station", "지하철역"), ("conven
                ("pediatrics_map", "소아과"), ("stores_500m", "주변 가게"))
 
 
-def general_points(cond: dict) -> str:
+def general_points(cond: dict, zone_mode: bool = False) -> str:
     text = "모든 동네에 해당: 통근 시간은 지도 예상값이고, 시세는 최근 계약 기준이에요."
-    if cond.get("household") == "가족":
+    if cond.get("household") == "가족" and not zone_mode:
         text += " 학교까지 걷는 시간은 직선거리 어림값이라 배정 학교와 통학로는 따로 확인하세요."
     return text
 
@@ -606,6 +611,8 @@ def check_points(item: dict, cond: dict, limit: int = 3, said: set[str] | None =
             if pediatrics.get("count_near") == 0 and pediatrics.get("nearest_m") is not None:
                 add(32, "아이", f"소아과가 {pediatrics['near_m'] // 1000}km 안에 없고 가장 가까운 곳이 "
                                 f"{distance_text(pediatrics['nearest_m'])} 떨어져 있어요.")
+    for order, text in school_points(item):
+        add(order, "아이", text)
     for key, kind in (("elementary", "초등학교"), ("middle_school", "중학교")):
         school = life.get(key)
         if not school:
@@ -797,7 +804,9 @@ def render(result: dict) -> str:
                                  for c in item.get("complexes", [])[:3])
             lines.append(f"- {item['name']}: {examples} · "
                          f"[네이버 부동산 지도에서 이 동네 보기]({item['links']['naver_land_map']})")
-        lines += ["", "## 동네 둘러볼 때 확인할 점", general_points(cond)]
+        lines += school_section(results)
+        zone_mode = any((i.get("life") or {}).get("school") for i in results)
+        lines += ["", "## 동네 둘러볼 때 확인할 점", general_points(cond, zone_mode)]
         all_no_station = all(no_station(item) for item in results)
         if all_no_station:
             brt = "(세종은 BRT) " if any(str(i.get("sido", "")).startswith("세종") for i in results) else ""
@@ -824,6 +833,9 @@ def render(result: dict) -> str:
               f"- {move}: Google Routes 대중교통, 기준 날짜 {cond.get('arrival_date')} (도착 시각: {arrivals})",
               "- 주소·생활시설: 카카오 로컬, 소아과 위치: 카카오 로컬, 소아과 진료시간: 국립중앙의료원, "  # noqa: ISC004
               "주변 가게 수: 소상공인시장진흥공단(등록 업종 기준)"]
+    school_basis = basis_line(results)
+    if school_basis:
+        lines.append(school_basis)
     measured = stats.get("dongs_measured", stats.get("routed", 0))
     if stats.get("region_method") == "queries" or not stats.get("reachable_regions"):
         lines.append(f"- 조사 범위: 시군구 {stats.get('regions', 0)}곳, 동네 {stats.get('dongs_seen', 0)}곳 중 {measured}곳 통근 확인")
