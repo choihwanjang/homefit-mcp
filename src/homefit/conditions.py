@@ -417,24 +417,24 @@ def area_values(value):
 
 
 class HomeWorkplace(StrictModel):
-    """자주 가는 곳 1곳. 이름은 호환을 위해 workplaces로 두지만 직장·학교·기타를 모두 받는다."""
+    """자주 가는 곳 1곳(직장·학교·기타)."""
+    # 이름은 호환을 위해 workplaces로 두지만 직장·학교·기타를 모두 받는다.
     query: str = Field(min_length=2, max_length=150,
-                       description="회사·학교·역 이름이나 주소. 사용자가 쓴 그대로 넣고 지어내지 않음. 장소 앞에 지역을 말했으면(대전 정부청사역) 지역 이름을 빼지 말고 그대로 넣습니다")
+                       description="회사·학교·역 이름이나 주소(예: 판교역, 대전 정부청사역). 지역 이름이 함께 있으면 같은 이름의 장소 가운데 그 지역의 곳을 찾음")
     # 빌더는 빈 칸을 null로 보내기도 한다. null과 ""는 모두 '호칭을 말하지 않음'이다.
     label: str | None = Field(default="", max_length=30,
-                              description="누가 가는 곳인지(남편, 아내, 나, 본가 등). 말하지 않았으면 비움. "
-                                          "priority를 favor:<label>로 쓰려면 그 곳에 꼭 넣음")
+                              description="누가 가는 곳인지 나타내는 호칭(남편, 아내, 나, 본가 등). 선택. priority의 favor:<label>이 가리키는 값")
     kind: Literal["직장", "학교", "기타"] = Field(default="직장", description="직장(알바 포함)·학교(대학 포함)·기타(본가, 병원 등)")
     days_per_week: int | None = Field(default=None, ge=1, le=7,
-        description="주 몇 번 가는지. 순위에 가중치로 쓰고, 2회 이하면 상한을 넘어도 후보에서 빼지 않음(max_min을 직접 주면 지킴)")
+        description="주 몇 번 가는지. 순위의 가중치이고, 2회 이하인 곳은 상한을 넘어도 후보에 남음(max_min이 있으면 그 상한을 적용)")
     # 빌더는 빈 칸도 스키마 기본값을 채워 보내므로, '말하지 않음'은 기본값 대신 None으로 받는다.
     # 스키마에 pattern을 두지 않는다. "9:00"처럼 온 값은 서버가 "09:00"으로 고쳐 읽는다.
     arrive_by: str | None = Field(default=None, description="도착 시각 HH:MM(24시간, 예: 09:00). 비우면 08:30")
     max_min: int | None = Field(default=None, ge=5, le=180,
-                                description="편도 상한(분). 사용자가 말했을 때만. 비우면 60분, 주 2회 이하면 상한 없음")
+                                description="편도 상한(분). 선택. 비어 있으면 60분, 주 2회 이하인 곳은 상한 없음")
     leave_time: str | None = Field(
-        default=None, description="그곳에서 끝나는 시각 HH:MM(24시간, 예: 22:00). 사용자가 말했을 때만. "
-                                  "있으면 최종 동네에서 그 시각에 출발하는 귀가 시간을 따로 잼(판정에는 쓰지 않음)")
+        default=None, description="그곳에서 끝나는 시각 HH:MM(24시간, 예: 22:00). 선택. "
+                                  "있으면 그 시각에 출발해 최종 동네로 돌아오는 귀가 시간을 따로 잼(판정에는 쓰지 않음)")
     _notes: list[str] = PrivateAttr(default_factory=list)
 
     @model_validator(mode="wrap")
@@ -461,7 +461,7 @@ class HomeWorkplace(StrictModel):
 
 
 class Family(StrictModel):
-    kids: str | None = Field(default=None, max_length=30, description="자녀 수나 나이를 사용자가 말한 그대로(선택)")
+    kids: str | None = Field(default=None, max_length=30, description="자녀 수나 나이(자유 글, 선택). 예: 2명, 5세와 9세")
     stage: Literal["영유아", "초등", "중고등"] | None = Field(
         default=None, description="아이 시기. 영유아=어린이집·소아과, 초등=초등학교·학원·소아과, 중고등=중학교·학원")
 
@@ -469,41 +469,39 @@ class Family(StrictModel):
 class HomeConditions(StrictModel):
     # 스키마의 상한은 8이지만 4곳 이상 오면 주 횟수가 많은 3곳만 쓴다(오류로 끝내지 않는다).
     workplaces: list[HomeWorkplace] = Field(min_length=1, max_length=8,
-        description="자주 가는 곳 1~3곳(직장·학교·기타). 4곳 이상 보내면 서버가 주 횟수가 많은 3곳만 쓰고 뺀 곳을 보고서에 적음")
+        description="자주 가는 곳(직장·학교·기타) 목록. 검색에는 3곳까지 쓰며, 4곳 이상이면 주 횟수가 많은 3곳을 쓰고 나머지는 보고서에 적음")
     deal: Literal["전세", "월세"] = Field(default="전세", description="전세 또는 월세. 매매는 지원하지 않음")
     deposit_max_man: int | None = Field(default=None, ge=0, le=1000000,
         description="보증금 상한. 만원 단위 정수(4억 = 40000, 2천만 = 2000). 전세는 전세 보증금, 월세는 월세 보증금. "
-                    "사용자가 말했을 때만 넣음")
+                    "선택. 비어 있으면 예산으로 거르지 않고 보고서에 가정으로 적음")
     rent_max_man: int | None = Field(default=None, ge=0, le=10000,
-        description="월세 상한. 만원 단위 정수(60만 = 60). deal이 월세이고 사용자가 말했을 때만 넣음")
+        description="월세 상한. 만원 단위 정수(60만 = 60). deal이 월세일 때 쓰는 선택 항목")
     assets_man: int | None = Field(default=None, ge=0, le=1000000,
-                                   description="보증금에 먼저 쓸 모아 둔 돈(만원). 사용자가 스스로 말했을 때만. "
-                                               "월 부담 계산에만 쓰고 외부로 보내지 않음")
+                                   description="보증금에 먼저 쓸 모아 둔 돈(만원). 선택. 월 부담 계산에만 쓰임")
     # 빌더(Langflow)는 '숫자 또는 목록' 같은 anyOf 스키마를 목록으로만 받아들여서 스키마는 목록 하나로 둔다.
     area_m2: list[float] | None = Field(
         default=None, min_length=1, max_length=2,
-        description="전용면적 ㎡ 목록. [59]처럼 하나면 ±5㎡ 범위로 찾고, [최소, 최대]로도 줄 수 있음. "
-                    "평은 3.3을 곱해 반올림(24평 = 79). 말하지 않았으면 넣지 않음")
+        description="전용면적 ㎡ 목록. 선택. [59]처럼 값 하나면 ±5㎡ 범위, [최소, 최대]면 그 범위. "
+                    "평은 3.3을 곱한 값(24평 = 79). 비어 있으면 가구 유형에 맞는 크기")
     house_types: list[HouseType] | None = Field(
         default=None, min_length=1, max_length=4,
         description="주택 유형. 빌라 = 연립다세대, 단독주택·다가구 = 단독다가구, 원룸·투룸 = 오피스텔+연립다세대+단독다가구. "
-                    "비우면 1인은 오피스텔·연립다세대·단독다가구, 그 외는 아파트")
+                    "비어 있으면 1인은 오피스텔·연립다세대·단독다가구, 그 외는 아파트")
     priority: str = Field(default="both",
         description="통근 기준. both = 모두 상한 안(기본), fair = 서로 비슷하게, "
-                    "favor:<label> = 그 호칭의 곳을 가깝게(예: favor:아내, 그 곳의 label과 같은 글자). 말하지 않았으면 넣지 않음")
-    family: Family | None = Field(default=None, description="자녀를 직접 말했을 때만. 신혼부부라고 자녀가 있다고 가정하지 않음")
+                    "favor:<label> = 그 호칭의 곳을 가깝게(예: favor:아내. workplaces의 label과 같은 글자)")
+    family: Family | None = Field(default=None, description="자녀 정보(선택). 있으면 가구를 가족으로 보고 교육 인프라를 아이 시기에 맞춤")
     household: Literal["1인", "신혼", "가족"] | None = Field(
         default=None, description="1인=1인가구(교육 인프라 제외), 신혼=신혼·예비부부(어린이집·학원·초등학교·소아과), "
                                   "가족=자녀 있는 가족(family.stage에 맞춰 교육 인프라 선택). "
-                                  "비우면 자녀 정보가 있으면 가족, 자주 가는 곳 2곳 이상은 신혼, 1곳은 1인으로 본다")
+                                  "비어 있으면 자녀 정보가 있을 때 가족, 자주 가는 곳 2곳 이상은 신혼, 1곳은 1인으로 봄")
     arrival_date: date | None = Field(default=None,
-        description="통근을 계산할 평일 날짜(YYYY-MM-DD). 사용자가 날짜를 직접 말했을 때만 넣음. 비우면 다음 평일")
+        description="통근을 계산할 평일 날짜(YYYY-MM-DD). 선택. 비어 있으면 다음 평일")
     region_queries: list[str] | None = Field(default=None, min_length=1, max_length=12,
-        description="찾을 지역을 사용자가 직접 정했을 때만 넣음(예: [\"서울 성동구\"]). 비우면 자주 가는 곳 주변에서 찾음")
-    top_k: int = Field(default=5, ge=1, le=8, description="보여 줄 동네 수. 사용자가 직접 말했을 때만 넣음(기본 5)")
+        description="찾을 지역 목록(선택, 예: [\"서울 성동구\"]). 비어 있으면 자주 가는 곳 주변에서 찾음")
+    top_k: int = Field(default=5, ge=1, le=8, description="보여 줄 동네 수(1 이상 8 이하, 기본 5)")
     school_focus: bool | None = Field(default=None,
-        description="사용자가 학군·교육·학교가 중요하다고 직접 말했을 때만 true. 말하지 않았으면 넣지 않음. "
-                    "중학교 졸업생 진학 현황 줄을 보여 줄지에만 쓰고 동네 순위에는 쓰지 않음")
+        description="학군·교육 중시 여부(선택). true면 보고서에 중학교 졸업생 진학 현황 줄이 추가됨. 동네 순위에는 영향 없음")
     _notes: list[str] = PrivateAttr(default_factory=list)
 
     @model_validator(mode="wrap")

@@ -1,6 +1,6 @@
 # HomeFit MCP
 
-출퇴근·통학 시간과 전월세 예산으로 "어느 동네부터 볼지"를 알려 주는 MCP 서버입니다. 서버 버전은 v0.5.1입니다.
+출퇴근·통학 시간과 전월세 예산으로 "어느 동네부터 볼지"를 알려 주는 MCP 서버입니다. 서버 버전은 v0.5.2입니다.
 
 - 팀원 Claude가 지킬 규칙은 [CLAUDE.md](CLAUDE.md)에 있습니다. 이 문서에는 옮겨 적지 않았습니다.
 - 문서 지도는 [docs/README.md](docs/README.md)입니다.
@@ -52,10 +52,10 @@
 | 도구 | 입력 | 하는 일 |
 |---|---|---|
 | `search_homes` | `conditions` 객체 | 전체 검색. 에이전트가 도구로 부를 때 씁니다. |
-| `search_homes_text` | `request`(조건 JSON을 쓴 글) | 같은 검색. 모델 출력을 그대로 잇는 고정 파이프용입니다. `{"decline": "매매"}`나 `{"decline": "장소없음"}`을 받으면 검색 없이 안내만 돌려줍니다. |
-| `search_homes_report` | `request`, `part`, `of` | `search_homes_text`와 같은 검색. 보고서 글만 돌려줍니다. 긴 보고서를 조각으로 나눌 때 씁니다. |
+| `search_homes_text` | `request`(조건 JSON을 쓴 글) | 같은 검색. 인자를 문자열 한 칸으로만 넘길 수 있는 연결용입니다. `{"decline": "매매"}`나 `{"decline": "장소없음"}`을 받으면 검색 없이 안내만 돌려줍니다. |
+| `search_homes_report` | `request`, `part`, `of` | `search_homes_text`와 같은 검색. 보고서 글만 돌려줍니다. 서버 설정에 따라 긴 보고서를 조각으로 나눕니다. |
 | `check_place` | `place`, `conditions` | 동네·역 이름 하나가 속한 시군구만 다시 검색합니다. 특정 단지나 매물 확인이 아닙니다. |
-| `get_server_info` | 없음 | 버전, 키 설정 여부, 지원 범위. 외부 API를 부르지 않고 키 값도 돌려주지 않습니다. |
+| `get_server_info` | 없음 | 서버 버전, 데이터 제공처, 지원 범위. 외부 API를 쓰지 않습니다. |
 | `echo_fill` | `chars`, `kind`, `items` | 진단용. `HOMEFIT_DEBUG_TOOLS=1`일 때만 등록됩니다. |
 
 - 값이 틀려도 영어 오류 대신 한국어 보고서(`status: "error"`)가 옵니다.

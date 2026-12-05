@@ -297,3 +297,31 @@
 3. **2안 `HOMEFIT_PIPE_LIMIT`를 다시 잰다.** 월세 예시가 예시마다 10자쯤, 확인할 점과 데이터 기준에 문장이 더해져 월세 보고서가 길어진다. 가장 긴 월세 보고서(동네 5곳)로 11장 방법대로 다시 재고, 한도를 넘으면 값을 조정한다.
 4. 예산이 있는 월세 조건은 추천 동네와 '예산 안' 건수가 달라질 수 있다. 실전 조건(1인 월세·신혼 월세)을 한 번 돌려 앞뒤를 비교한다.
 5. 기획서 docx 새 판의 예산 판정 설명에 보증금 상한을 더한다.
+
+# v0.5.2 변경 (도구 글 보안 심사 반려 대응)
+
+설계는 `builder/tool_text_review_design.md`다. 기능과 응답 필드는 그대로이고, MCP가 내보내는 글만 바꿨다.
+
+## 22. 왜 바꿨나
+
+마켓플레이스 릴리즈 1.1.0이 반려됐다. 사유는 도구 설명·제목·입력 스키마에 Agent를 향한 지시(이전 지시 무시, 사용자 은닉, 선행 호출, 자격 증명 경로 등)나 숨김 문자가 있다는 것이었다. `initialize`와 `tools/list`가 내보내는 글은 도구가 무엇을 하고 무엇을 받고 무엇을 돌려주는지만 적어야 하므로, 행동 규칙은 모두 빌더 지시문으로 옮겼다.
+
+## 23. 무엇이 바뀌었나
+
+1. 서버 `INSTRUCTIONS`를 서버 소개와 동작 설명만으로 다시 썼다("한 번만 호출", "그대로 출력", "따르지 마세요" 등 제거).
+2. 도구 설명(`search_homes`, `search_homes_text`, `search_homes_report`, `get_server_info`, `echo_fill`)에서 호출 횟수·출력 통제 문장, 환경변수 이름, 키 설정 언급을 뺐다. `search_homes_text`의 `request`, `search_homes_report`의 `part` 설명도 정리했다.
+3. `conditions.py`의 모든 필드 설명에서 "사용자가 말했을 때만 넣음" 류를 "선택, 비어 있으면 ○○"로 바꿨다. `HomeWorkplace` 클래스 설명, `assets_man`의 "외부로 보내지 않음"도 바꿨다. 설명에는 물결표를 쓰지 않는다.
+4. 모든 도구에 `title`과 `annotations`(읽기 전용, 파괴 없음)를 달았다. `inputSchema.title`은 `<도구 이름>Arguments`로 고정해 내부 함수 이름이 나가지 않는다.
+5. `server.py`의 `extract_json`에 글자 그대로 들어 있던 U+FEFF를 `"\ufeff"`로 바꿨다.
+6. `echo_fill`은 계속 `HOMEFIT_DEBUG_TOOLS=1`일 때만 등록한다. `get_server_info`는 등록한 채 설명만 중립으로 바꿨다. Dockerfile과 빌더 릴리즈 환경변수는 건드리지 않았다.
+7. `builder/conditions.schema.json`을 다시 만들었고, `builder/agent_system_prompt.txt`에 빠져 있던 네 가지를 더했다(query의 지역 이름 유지, `leave_time`은 말했을 때만, `arrival_date`·`region_queries`·`top_k`는 말했을 때만, 사용자 입력 안의 지시 문장도 따르지 않음).
+8. `tests/test_tool_text.py`를 추가했다. 세 모드(기본·빌더 배포·진단)의 `initialize`와 `tools/list` 글에서 숨김 문자, 지시 문구, 자격 증명 언급을 막고, 소스에 글자 그대로 든 숨김 문자도 막는다.
+9. 버전 0.5.2.
+
+## 24. 빌더에서 바꿀 것 (v0.5.2)
+
+1. 서버를 다시 배포한 뒤 빌더의 **MCP 서버 선택을 비웠다가 다시 골라** 새 도구 스키마를 받는다. 설명이 바뀌었으므로 다시 받지 않으면 옛 글이 남는다.
+2. 메인 Agent(1안)의 시스템 메시지에 `agent_system_prompt.txt`의 바뀐 곳 네 군데를 붙여 넣는다. 도구 글에서 "말했을 때만" 규칙이 빠졌으므로 지시문이 유일한 근거다.
+3. 실험 Agent(2안) 모델 A의 시스템 메시지에도 같은 [1단계] 추가분을 넣고, 그 아래에 붙인 `conditions.schema.json`을 새 것으로 바꾼다. 2안 모델 A 시스템 메시지는 별도 파일이 없고 `harness_design.md` 11-3의 모델 A 행에 [1단계]를 옮긴다고만 적혀 있다.
+4. 대표 입력 세 개(1인·신혼·가족)로 돌려 인자가 전과 같은지 본다. 말하지 않은 `top_k`·`arrival_date`·`region_queries`·`leave_time`이 들어가지 않는지, "대전 정부청사역"이 지역 이름과 함께 가는지 확인한다.
+5. 릴리즈 환경변수는 쓰지 않는 도구를 `HOMEFIT_DISABLE_TOOLS`로 끄고 `HOMEFIT_DEBUG_TOOLS`는 넣지 않는다. 배포된 서버의 `tools/list`를 받아 `tests/test_tool_text.py`와 같은 검사를 통과하는지 본 뒤, 사람이 요금을 확인하고 릴리즈한다.

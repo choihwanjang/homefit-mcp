@@ -119,8 +119,8 @@ def test_tool_descriptions_carry_the_rules_the_model_needs():
                        "clientInfo": {"name": "homefit-test", "version": "1.0"}}}).json()["result"]
         tools = {tool["name"]: tool for tool in client.post("/mcp", headers=HEADERS, json={
             "jsonrpc": "2.0", "id": 2, "method": "tools/list"}).json()["result"]["tools"]}
-    assert "check_place" not in init["instructions"] and "한 번만" in init["instructions"]
-    assert "한 번만 호출" in tools["search_homes"]["description"] and "그대로 출력" in tools["search_homes"]["description"]
+    assert "check_place" not in init["instructions"] and "한 번만" not in init["instructions"]
+    assert "한 번만 호출" not in tools["search_homes"]["description"] and "그대로 출력" not in tools["search_homes"]["description"]
     schema = tools["search_homes"]["inputSchema"]
     assert schema["required"] == ["conditions"]
     conditions = schema["$defs"]["HomeConditions"]["properties"]
@@ -129,7 +129,8 @@ def test_tool_descriptions_carry_the_rules_the_model_needs():
     for word in ("both", "fair", "favor:<label>"):
         assert word in conditions["priority"]["description"]
     for name in ("top_k", "region_queries", "arrival_date"):
-        assert "직접" in conditions[name]["description"] and "때만" in conditions[name]["description"]
+        assert "때만" not in conditions[name]["description"]
+    assert "기본 5" in conditions["top_k"]["description"] and "비어 있으면" in conditions["region_queries"]["description"]
     place = schema["$defs"]["HomeWorkplace"]["properties"]
     assert "pattern" not in json.dumps(place["arrive_by"])       # "9:00"을 클라이언트가 먼저 막지 않게
     assert conditions["workplaces"]["maxItems"] > 3              # 4곳이 와도 서버까지 온다
