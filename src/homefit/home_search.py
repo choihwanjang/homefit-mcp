@@ -18,11 +18,11 @@ from .market import (
 )
 from .models import Location, ResolvedLocation, haversine_m
 from .regions import SECOND_RING, can_keep_limits, est_minutes, km_between, main_est, plan_regions
-from .report import attach_burden, render
+from .report import attach_burden, money, render
 from .tradeoffs import compute_tradeoffs, empty_hint
 from .units import half_up, move_word, span
 
-RULES_VERSION = 3   # 판정·순위 규칙의 판 번호. 결과 캐시 키에 들어가 규칙이 바뀌면 옛 결과가 나가지 않는다.
+RULES_VERSION = 4   # 판정·순위 규칙의 판 번호. 결과 캐시 키에 들어가 규칙이 바뀌면 옛 결과가 나가지 않는다.
 PUBLIC_PARALLEL = 6    # 실거래 조회를 한 번에 몇 개씩 부를지. 캐시가 빈 첫 실행 시간을 줄인다.
 GEOCODE_PARALLEL = 8   # 단지 주소 → 좌표
 LIFE_PARALLEL = 5      # 최종 동네의 생활 시설
@@ -92,7 +92,10 @@ def misses(item, conditions):
     if not item["budget_match"]:
         score += item["budget_over_pct"]
         if conditions.deal == "월세":
-            texts.append(f"예산 조금 넘음(싼 쪽 1/4 계약도 월 부담이 {half_up(item['budget_over_pct'])}% 높음)")
+            if item.get("cheap_quarter_capped") and item.get("cheap_quarter_deposit_man") is not None:
+                texts.append(f"보증금이 예산보다 많이 높음(싼 쪽 1/4 계약의 보증금 {money(item['cheap_quarter_deposit_man'])})")
+            else:
+                texts.append(f"예산 조금 넘음(싼 쪽 1/4 계약도 월 부담이 {half_up(item['budget_over_pct'])}% 높음)")
         else:
             texts.append(f"예산 안 계약이 적음(싼 쪽 1/4 시세가 예산보다 {half_up(item['budget_over_pct'])}% 높음)")
     return texts, score
@@ -450,6 +453,9 @@ class Searcher:
             "commute": dict(pick["minutes"]), "commute_evidence": dict(pick["cells"]),
             "best_complex": dong["complexes"][best]["name"],
             "commute_ok_complexes": len(ok), "commute_measured_complexes": len(measures),
+            # 상한을 모두 지킨 단지(기준 단지가 첫째, 나머지는 단지 순서)와 하나라도 넘은 단지 이름
+            "commute_ok_names": [dong["complexes"][i]["name"] for i in ([best] if ok else []) + sorted(set(ok) - {best})],
+            "commute_over_names": [dong["complexes"][i]["name"] for i in sorted(measures) if i not in ok],
             "coordinates": {"longitude": point.longitude, "latitude": point.latitude},
             # 통학구역을 찾을 대표 단지 좌표(기준 단지가 첫째). 내부 계산용이라 응답에는 싣지 않는다.
             "_complex_points": [{"name": dong["complexes"][i]["name"], "longitude": measures[i]["point"].longitude,

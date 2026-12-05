@@ -40,7 +40,7 @@ for logger_name in ("httpx", "httpcore", "httpx2", "httpcore2"):
     logging.getLogger(logger_name).setLevel(logging.WARNING)
 log = logging.getLogger("homefit")
 
-VERSION = "0.5.0"
+VERSION = "0.5.1"
 INSTRUCTIONS = (
     "출퇴근·통학 조건과 전월세 예산으로 살 만한 동네(법정동)를 추천하는 도구입니다. "
     "search_homes(조건 객체) 또는 search_homes_text(조건 JSON 글)를 입력 하나에 한 번만 호출하세요. "

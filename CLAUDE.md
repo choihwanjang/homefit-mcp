@@ -36,7 +36,7 @@ src/homefit/
   server.py        MCP 도구(search_homes, search_homes_text, check_place, get_server_info), HTTP·stdio 실행, 결과 캐시
   conditions.py    HomeConditions: 입력 검증·너그러운 정규화·기본값·가정 문구
   home_search.py   전체 파이프라인: 장소 찾기 → 후보 시군구 → 실거래 → 통근 → 순위·안 맞는 점
-  market.py        신규 계약 정제·예산 판정(월세는 보증금 초과분 연 5% 환산)·동네 묶기
+  market.py        신규 계약 정제·예산 판정(월세는 보증금 초과분 연 5% 환산, 보증금이 max(예산×2, 예산+500만) 넘으면 예산 밖)·동네 묶기
   report.py        report_markdown(표·가정·확인할 점·다시 쓸 양식) 생성
   life.py, local.py      생활 인프라(마트·역·소아과·학교·상권)
   schools.py       통학구역 찾기(school_zones.sqlite3를 읽기 전용으로 열어 점이 든 구역·학교를 계산, 외부 호출 없음)

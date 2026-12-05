@@ -82,7 +82,8 @@ def test_monthly_budget_cannot_mix_deposit_and_rent_from_different_contracts():
     dong = group_dongs(complexes, conditions)[0]
     # 보증금은 첫 계약, 월세는 둘째 계약에서 맞지만 한 계약이 둘 다 맞지는 않는다.
     assert not dong["budget_match"] and dong["price"]["budget_matching_deals"] == 0
-    assert dong["budget_over_pct"] == 4.2  # 둘째 계약: 보증금 3,000만 초과 → 월 12.5만 꼴, (50+12.5)/60
+    # 둘째 계약: 보증금 5,000만은 상한(예산 2,000만의 2배 = 4,000만)을 넘으므로 5,000÷4,000 = 1.25(규칙 4판).
+    assert dong["budget_over_pct"] == 25.0
 
 
 def test_over_budget_dong_is_kept_with_its_gap():
@@ -173,3 +174,112 @@ def test_small_deposit_gap_in_monthly_rent_is_a_small_miss():
     conditions, _, _ = HomeConditions(workplaces=[{"query": "강남역"}], deal="월세", deposit_max_man=700,
                                       area_m2=[17]).normalized()
     assert round(budget_ratio(1000, 50, conditions), 3) == 1.025  # 300만 초과 = 월 1.25만 꼴
+
+
+# ---------------------------------------------------------------------------
+# v0.5.1 보증금 상한과 대표 계약 (builder/small_fixes_design.md 3장)
+# ---------------------------------------------------------------------------
+def wolse(deposit_max=1000, rent_max=60, **extra):
+    return HomeConditions(workplaces=[{"query": "강남역"}], deal="월세", deposit_max_man=deposit_max,
+                          rent_max_man=rent_max, house_types=["아파트"], area_m2=(55, 62), **extra).normalized()[0]
+
+
+def test_budget_ratio_caps_huge_deposits():
+    from homefit.market import budget_ratio
+    cond = wolse()
+    assert budget_ratio(13000, 5, cond) > 1                       # 1억 3,000만 / 월 5만은 예산 밖
+    assert budget_ratio(2000, 50, cond) <= 1                      # 54.2 / 60
+    assert round(budget_ratio(2000, 50, cond), 3) == round((50 + 1000 * 0.05 / 12) / 60, 3)
+    assert budget_ratio(1000, 50, wolse(700, 60)) == pytest.approx((50 + 300 * 0.05 / 12) / 60)  # 화양동 사례 그대로
+
+
+def test_deposit_cap_is_the_larger_of_double_and_plus_500():
+    from homefit.market import budget_ratio, deposit_cap
+    assert deposit_cap(wolse(300)) == 800 and deposit_cap(wolse(1000)) == 2000 and deposit_cap(wolse(3000)) == 6000
+    assert budget_ratio(800, 1, wolse(300)) <= 1 < budget_ratio(801, 1, wolse(300))
+    assert deposit_cap(wolse(deposit_max=None)) is None
+    assert budget_ratio(99999, 5, wolse(deposit_max=None)) <= 1   # 보증금 예산이 없으면 상한도 없다
+    jeonse = HomeConditions(workplaces=[{"query": "강남역"}], deal="전세", deposit_max_man=1000,
+                            house_types=["아파트"]).normalized()[0]
+    assert deposit_cap(jeonse) is None and budget_ratio(1500, 0, jeonse) == 1.5
+
+
+def test_budget_ratio_grows_with_deposit_past_the_cap():
+    from homefit.market import budget_ratio
+    cond = wolse()
+    values = [budget_ratio(d, 5, cond) for d in (2500, 4000, 8000, 13000)]
+    assert values == sorted(values) and len(set(values)) == 4 and values[0] > 1
+
+
+def test_group_dongs_counts_capped_deals_apart_from_budget_matching():
+    cond = wolse()
+    complexes, _ = clean_complexes([row(name="가단지", deposit="1000", rent="50"), row(name="가단지", deposit="1000", rent="52"),
+                                    row(name="나단지", deposit="13000", rent="5"), row(name="나단지", deposit="8000", rent="8")], cond)
+    dong = group_dongs(complexes, cond)[0]
+    assert dong["price"]["budget_matching_deals"] == 2 and dong["price"]["deposit_capped_deals"] == 2
+    assert dong["price"]["new_deals"] == 4
+
+
+def test_cheap_quarter_capped_flag_and_deposit():
+    cond = wolse()
+    complexes, _ = clean_complexes([row(deposit="13000", rent="5")], cond)
+    dong = group_dongs(complexes, cond)[0]
+    assert not dong["budget_match"] and dong["cheap_quarter_capped"] and dong["cheap_quarter_deposit_man"] == 13000
+    complexes, _ = clean_complexes([row(deposit="1000", rent="100")], cond)
+    dong = group_dongs(complexes, cond)[0]
+    assert not dong["budget_match"] and not dong["cheap_quarter_capped"] and dong["cheap_quarter_deposit_man"] is None
+
+
+def deals_complex(deals):
+    return {"name": "단지", "address": "주소", "build_year": 2000, "house_type": "아파트",
+            "price": {"median_man": 50, "new_deals": len(deals)},
+            "_deals": [{"deposit": d, "rent": r, "month": "202611", "retrieved_at": "x"} for d, r in deals]}
+
+
+def test_complex_row_picks_one_real_contract_among_in_budget_deposits():
+    from homefit.market import complex_row
+    cond = wolse()
+    # (500, 55), (1000, 50), (2000, 45): 보증금 예산(1,000만) 이하 두 건 중 하나, 보증금과 월세는 같은 계약의 값
+    row_ = complex_row(deals_complex([(500, 55), (1000, 50), (2000, 45)]), cond)
+    assert (row_["example_deposit_man"], row_["example_rent_man"]) in {(500, 55), (1000, 50)}
+    assert (row_["example_deposit_man"], row_["example_rent_man"]) == (1000, 50)   # 환산 월 부담 순 (50 < 55)의 아래쪽 가운데
+    assert row_["example_burden_man"] == 50
+
+
+def test_complex_row_falls_back_to_over_deposit_contracts_when_all_exceed_deposit_budget():
+    from homefit.market import complex_row
+    cond = wolse()
+    row_ = complex_row(deals_complex([(1500, 50), (2000, 45)]), cond)
+    assert (row_["example_deposit_man"], row_["example_rent_man"]) in {(1500, 50), (2000, 45)}
+    assert row_["example_deposit_man"] > 1000
+    assert row_["example_burden_man"] == pytest.approx(row_["example_rent_man"] + (row_["example_deposit_man"] - 1000) * 0.05 / 12)
+
+
+def test_complex_row_without_in_budget_uses_middle_of_all_by_rent_and_skips_deposit_filter():
+    from homefit.market import complex_row
+    cond = wolse()
+    row_ = complex_row(deals_complex([(5000, 80), (9000, 70), (13000, 5)]), cond)  # 모두 예산 밖
+    assert row_["budget_deals"] == 0
+    # 월세 순 (5, 70, 80)의 가운데
+    assert (row_["example_deposit_man"], row_["example_rent_man"]) == (9000, 70)
+
+
+def test_complex_row_without_deposit_budget_skips_the_filter_and_jeonse_has_no_example_fields():
+    from homefit.market import complex_row
+    cond = wolse(deposit_max=None)
+    row_ = complex_row(deals_complex([(500, 55), (1000, 50), (2000, 45)]), cond)
+    assert (row_["example_deposit_man"], row_["example_rent_man"]) in {(500, 55), (1000, 50), (2000, 45)}
+    jeonse = HomeConditions(workplaces=[{"query": "강남역"}], deal="전세", deposit_max_man=1000,
+                            house_types=["아파트"]).normalized()[0]
+    assert "example_deposit_man" not in complex_row(deals_complex([(500, 0)]), jeonse)
+
+
+def test_misses_wording_when_the_cheap_quarter_is_held_back_by_the_deposit_cap():
+    from homefit.home_search import misses
+    cond = wolse()
+    capped = {"budget_match": False, "budget_over_pct": 30.0, "cheap_quarter_capped": True,
+              "cheap_quarter_deposit_man": 13000, "commute": {cond.workplaces[0].label: 10}, "complexes": [],
+              "_measured": [{cond.workplaces[0].label: 10}]}
+    plain = {**capped, "cheap_quarter_capped": False, "cheap_quarter_deposit_man": None}
+    assert misses(capped, cond)[0] == ["보증금이 예산보다 많이 높음(싼 쪽 1/4 계약의 보증금 1억 3,000만)"]
+    assert misses(plain, cond)[0] == ["예산 조금 넘음(싼 쪽 1/4 계약도 월 부담이 30% 높음)"]

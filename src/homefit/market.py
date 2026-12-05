@@ -150,20 +150,52 @@ def clean_complexes(raw: list[dict], conditions: HomeConditions):
 DEPOSIT_TO_RENT_RATE = 0.05
 
 
-def budget_ratio(deposit: float, rent: float, conditions: HomeConditions) -> float:
-    """계약 1건이 예산의 몇 배인지. 1 이하면 예산 안. 말하지 않은 예산은 거르지 않는다.
-    월세는 보증금 초과분을 연 5%로 월세에 더한 '월 부담'으로 본다. 보증금 300만 초과를 43% 초과처럼
-    세면 학교 앞 동네가 통근 40분 넘는 동네보다 뒤로 밀린다(2026-12 건대 화양동 사례)."""
+# 보증금이 max(예산 × 2, 예산 + 500만)을 넘는 월세 계약은 월세가 아무리 낮아도 예산 밖이다(규칙 4판).
+DEPOSIT_STRETCH = 2.0
+DEPOSIT_STRETCH_MIN_MAN = 500
+
+
+def deposit_cap(conditions: HomeConditions) -> float | None:
+    """월세에서 이 보증금(만원)을 넘으면 예산 밖. 보증금 예산을 말하지 않았거나 전세면 상한이 없다."""
+    if conditions.deal == "전세" or conditions.deposit_max_man is None:
+        return None
+    return max(conditions.deposit_max_man * DEPOSIT_STRETCH, conditions.deposit_max_man + DEPOSIT_STRETCH_MIN_MAN)
+
+
+def rent_extra(deposit: float, conditions: HomeConditions) -> float:
+    """보증금이 예산을 넘은 만큼을 연 5%로 바꾼 월 부담 추가분(만원)."""
+    if conditions.deposit_max_man is None:
+        return 0.0
+    return max(0.0, deposit - conditions.deposit_max_man) * DEPOSIT_TO_RENT_RATE / 12
+
+
+def uncapped_ratio(deposit: float, rent: float, conditions: HomeConditions) -> float:
+    """보증금 상한을 적용하기 전의 예산 비율."""
     if conditions.deal == "전세":
         return 0.0 if conditions.deposit_max_man is None else deposit / max(conditions.deposit_max_man, 1)
-    extra = 0.0
-    if conditions.deposit_max_man is not None:
-        extra = max(0.0, deposit - conditions.deposit_max_man) * DEPOSIT_TO_RENT_RATE / 12
+    extra = rent_extra(deposit, conditions)
     if conditions.rent_max_man is not None:
         return (rent + extra) / max(conditions.rent_max_man, 1)
     if conditions.deposit_max_man is None:
         return 0.0
     return (rent + extra) / max(rent, 1)
+
+
+def budget_ratio(deposit: float, rent: float, conditions: HomeConditions) -> float:
+    """계약 1건이 예산의 몇 배인지. 1 이하면 예산 안. 말하지 않은 예산은 거르지 않는다.
+    월세는 보증금 초과분을 연 5%로 월세에 더한 '월 부담'으로 본다. 보증금 300만 초과를 43% 초과처럼
+    세면 학교 앞 동네가 통근 40분 넘는 동네보다 뒤로 밀린다(2026-12 건대 화양동 사례).
+    다만 보증금이 상한(deposit_cap)을 넘으면 월세와 상관없이 예산 밖이다. 많이 넘을수록 값이 커진다."""
+    ratio = uncapped_ratio(deposit, rent, conditions)
+    cap = deposit_cap(conditions)
+    if cap is not None and deposit > cap:
+        return max(ratio, deposit / cap)
+    return ratio
+
+
+def is_capped_out(deposit: float, rent: float, conditions: HomeConditions) -> bool:
+    """월 부담 환산으로는 예산 안이지만 보증금 상한 때문에 빠지는 계약인가."""
+    return uncapped_ratio(deposit, rent, conditions) <= 1 < budget_ratio(deposit, rent, conditions)
 
 
 def spread(values: list[float]) -> tuple[float, float]:
@@ -196,17 +228,47 @@ def split_deals(items: list[dict], conditions: HomeConditions):
 def exclusion_totals(complexes: list[dict], conditions: HomeConditions) -> dict:
     """조사한 전체에서 예산 판단에서 뺀 계약 수(데이터 기준에 적는다)."""
     _, restricted_items, detached_items = split_deals(complexes, conditions)
+    open_items, _, _ = split_deals(complexes, conditions)
     return {"restricted_deals": sum(len(c["_deals"]) for c in restricted_items),
-            "detached_excluded_deals": sum(len(c["_deals"]) for c in detached_items)}
+            "detached_excluded_deals": sum(len(c["_deals"]) for c in detached_items),
+            "deposit_capped_deals": sum(1 for c in open_items for d in c["_deals"]
+                                        if is_capped_out(d["deposit"], d["rent"], conditions))}
+
+
+def representative_deal(deals: list[dict], conditions: HomeConditions) -> dict | None:
+    """예시로 쓸 계약 1건(보증금과 월세가 같은 계약의 값). 월세만 쓴다.
+    예산 안 계약이 있으면 그 안에서, 보증금이 예산 이하인 계약만 남기고(없으면 예산 안 전체)
+    환산 월 부담 → 보증금 → 월세 순으로 줄 세워 가운데(짝수면 아래쪽 가운데)를 고른다.
+    예산 안 계약이 없으면 전체를 월세 순으로 줄 세워 같은 방식으로 고른다."""
+    if not deals:
+        return None
+    in_budget = [d for d in deals if budget_ratio(d["deposit"], d["rent"], conditions) <= 1]
+    if in_budget:
+        pool = in_budget
+        if conditions.deposit_max_man is not None:
+            within = [d for d in pool if d["deposit"] <= conditions.deposit_max_man]
+            pool = within or pool
+        ordered = sorted(pool, key=lambda d: (budget_ratio(d["deposit"], d["rent"], conditions),
+                                              d["deposit"], d["rent"]))
+    else:
+        ordered = sorted(deals, key=lambda d: (d["rent"], d["deposit"]))
+    return ordered[(len(ordered) - 1) // 2]
 
 
 def complex_row(c: dict, conditions: HomeConditions) -> dict:
     price_field = "deposit" if conditions.deal == "전세" else "rent"
     in_budget = [d for d in c["_deals"] if budget_ratio(d["deposit"], d["rent"], conditions) <= 1]
-    return {"name": c["name"], "address": c["address"], "build_year": c["build_year"],
-            "median_man": c["price"]["median_man"], "deals": c["price"]["new_deals"], "house_type": c["house_type"],
-            "budget_deals": len(in_budget),
-            "budget_median_man": median(d[price_field] for d in in_budget) if in_budget else None}
+    row = {"name": c["name"], "address": c["address"], "build_year": c["build_year"],
+           "median_man": c["price"]["median_man"], "deals": c["price"]["new_deals"], "house_type": c["house_type"],
+           "budget_deals": len(in_budget),
+           "budget_median_man": median(d[price_field] for d in in_budget) if in_budget else None}
+    if conditions.deal != "전세":
+        deal = representative_deal(c["_deals"], conditions)
+        if deal:
+            row.update({"example_deposit_man": deal["deposit"], "example_rent_man": deal["rent"],
+                        # 판정에 쓴 환산 월 부담(월세 + 초과 보증금 × 5% ÷ 12)
+                        "example_burden_man": deal["rent"] + rent_extra(deal["deposit"], conditions)})
+    return row
 
 
 def group_dongs(complexes: list[dict], conditions: HomeConditions) -> list[dict]:
@@ -226,6 +288,12 @@ def group_dongs(complexes: list[dict], conditions: HomeConditions) -> list[dict]
         matching = [d for d, r in zip(deals, ratios, strict=True) if r <= 1]
         # 계약 1건만 예산 안이어도 '맞음'이 되지 않게, 싼 쪽 1/4(하위 25%) 계약이 예산 안이어야 맞는 동네로 본다.
         cheap_quarter = spread(ratios)[0]
+        capped_n = sum(1 for d in deals if is_capped_out(d["deposit"], d["rent"], conditions))
+        # 싼 쪽 1/4 값이 보증금 상한 때문에 올라갔는가(그러면 '월 부담 ○% 높음'이 아니라 보증금 얘기로 쓴다)
+        cheap_capped = cheap_quarter > 1 and cheap_quarter > spread(
+            [uncapped_ratio(d["deposit"], d["rent"], conditions) for d in deals])[0] + 1e-9
+        by_ratio = sorted(zip(ratios, deals, strict=True), key=lambda pair: pair[0])
+        cheap_deposit = by_ratio[(len(by_ratio) - 1) // 4][1]["deposit"] if cheap_capped else None
         chosen = matching or deals
         low, high = spread([d[price_field] for d in deals])
         rows = [complex_row(c, conditions) for c in open_items]
@@ -255,6 +323,7 @@ def group_dongs(complexes: list[dict], conditions: HomeConditions) -> list[dict]
             "restricted_low_man": min((d[price_field] for d in restricted_deals), default=None),
             "restricted_high_man": max((d[price_field] for d in restricted_deals), default=None),
             "detached_excluded_deals": sum(len(c["_deals"]) for c in detached_items),
+            "deposit_capped_deals": capped_n,
         }
         if matching:
             match_low, match_high = spread([d[price_field] for d in matching]) if len(matching) >= 4 else (
@@ -268,6 +337,7 @@ def group_dongs(complexes: list[dict], conditions: HomeConditions) -> list[dict]
             "sigungu": first["sigungu"], "budget_match": budget_match,
             # 맞지 않으면 싼 쪽 1/4 시세가 예산을 몇 % 넘는지
             "budget_over_pct": 0.0 if budget_match else round((cheap_quarter - 1) * 100, 1),
+            "cheap_quarter_capped": cheap_capped, "cheap_quarter_deposit_man": cheap_deposit,
             "evidence_n": evidence_n, "evidence": evidence_tier(evidence_n) if budget_match else None,
             "complexes": [keys[c["key"]] for c in order],
             "price": price,

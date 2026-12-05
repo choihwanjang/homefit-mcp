@@ -10,6 +10,7 @@ import re
 from datetime import date
 from decimal import Decimal
 
+from .conditions import josa
 from .school_report import basis_line, school_cell, school_points, school_section
 from .units import RANGE_MARK, half_up, move_word, span, time_word
 
@@ -434,9 +435,17 @@ LIFE_LABELS = (("mart", "마트"), ("nearest_station", "지하철역"), ("conven
                ("pediatrics_map", "소아과"), ("stores_500m", "주변 가게"))
 
 
-def general_points(cond: dict, zone_mode: bool = False) -> str:
+def shows_school_walk(results: list[dict]) -> bool:
+    """보고서에 '학교까지 걷는 시간'(가까운 학교 방식의 직선거리 어림값)이 실제로 나오는 동네가 있는가."""
+    return any((school or {}).get("walk_min_estimate") is not None
+               for item in results for school in [(item.get("life") or {}).get("elementary"),
+                                                  (item.get("life") or {}).get("middle_school")])
+
+
+def general_points(cond: dict, zone_mode: bool = False, results: list[dict] | None = None) -> str:
+    """가구가 아니라 걷는 시간 값이 보고서에 나오는지를 본다(results를 주지 않으면 값이 없는 것으로 본다)."""
     text = "모든 동네에 해당: 통근 시간은 지도 예상값이고, 시세는 최근 계약 기준이에요."
-    if cond.get("household") == "가족" and not zone_mode:
+    if not zone_mode and shows_school_walk(results or []):
         text += " 학교까지 걷는 시간은 직선거리 어림값이라 배정 학교와 통학로는 따로 확인하세요."
     return text
 
@@ -473,6 +482,27 @@ def old_complex_point(item: dict, cond: dict, budget_given: bool) -> str | None:
     basis = "예산 안 계약" if budget_given else "계약"
     return (f"{basis}이 주로 {main['build_year']}년에 지은 단지({main['name']})에서 나왔어요. "
             "재건축 일정이 있는지, 계약 기간을 다 살 수 있는지, 집 상태가 어떤지 확인하세요.")
+
+
+def ok_names_text(item: dict, ok_n: int) -> str:
+    """'(가단지, 나단지)'. 이름이 겹치거나 개수와 어긋나면 괄호를 뺀다. 옛 결과(새 필드 없음)는 1곳일 때만 기준 단지 이름."""
+    names = item.get("commute_ok_names")
+    if names is None:
+        names = [item["best_complex"]] if ok_n == 1 and item.get("best_complex") else []
+    if not names or len(names) != ok_n or len(set(names)) != len(names):
+        return ""
+    return "(" + ", ".join(names) + ")"
+
+
+def over_complex_text(item: dict, label: str, word: str, limit_min: int, worst: int) -> str:
+    """상한을 넘은 단지 이야기. 이 장소에서 넘은 단지가 1곳이면 그 단지 이름과 분, 2곳 이상이면 '까지'."""
+    over = [c for c in item.get("complexes") or [] if c.get("commute") and c["commute"].get(label, 0) > limit_min]
+    if len(over) != 1:
+        return f"다른 단지는 {label} {word}이 {worst}분까지 걸려요."
+    name, minutes = over[0]["name"], over[0]["commute"][label]
+    if name in (item.get("commute_ok_names") or []):  # 지킨 단지와 이름이 같으면 이름으로 가를 수 없다
+        return f"다른 단지는 {label} {word}이 {minutes}분 걸려요."
+    return f"{name}{josa(name, '은', '는')} {label} {word}이 {minutes}분 걸려요."
 
 
 def check_points(item: dict, cond: dict, limit: int = 3, said: set[str] | None = None,
@@ -515,9 +545,8 @@ def check_points(item: dict, cond: dict, limit: int = 3, said: set[str] | None =
                 add(10, "통근", f"{label} {word}이 상한 {limit_min}분보다 {half_up(minutes - limit_min)}분 길어요. "
                                 f"실제로 다닐 만한지 {time_word(place)}에 직접 가 보세요.")
         elif ok_n and n > ok_n and measured and max(measured) > limit_min:
-            add(20, "통근", f"잰 단지 {n}곳 중 {ok_n}곳"
-                            f"{'(' + item['best_complex'] + ')' if item.get('best_complex') else ''}만 모든 상한 안이에요. "
-                            f"다른 단지는 {label} {word}이 {max(measured)}분까지 걸려요.")
+            add(20, "통근", f"잰 단지 {n}곳 중 {ok_n}곳{ok_names_text(item, ok_n)}만 모든 상한 안이에요. "
+                            f"{over_complex_text(item, label, word, limit_min, max(measured))}")
         elif not ok_n:
             span_ = (item.get("commute_range") or {}).get(label)
             if span_ and half_up(span_[1]) > limit_min:
@@ -574,6 +603,10 @@ def check_points(item: dict, cond: dict, limit: int = 3, said: set[str] | None =
                             "지금 나온 집의 가격을 네이버 부동산 링크에서 확인하세요.")
         elif budget_given and in_budget is not None and in_budget <= 2 and "evidence" not in item:
             add(45, "시세", f"예산 안 계약은 {deals}건 가운데 {in_budget}건이에요. 예산에 맞는 집이 드물 수 있어요.")
+    capped = price.get("deposit_capped_deals") or 0
+    if capped:
+        add(43, "시세", f"월세는 낮지만 보증금이 예산의 2배를 넘는 계약 {capped}건은 예산 안으로 세지 않았어요. "
+                        "보증금을 더 낼 수 있으면 보증금 예산을 올려 다시 찾아보세요.")
     restricted = price.get("restricted_deals") or 0
     if restricted:
         names = price.get("restricted_names") or []
@@ -657,10 +690,24 @@ def check_points(item: dict, cond: dict, limit: int = 3, said: set[str] | None =
     return [text for _, _, text in sorted(picked, key=lambda point: point[0])]
 
 
-def example_text(example: dict, deal: str, budget_given: bool = False) -> str:
+def example_text(example: dict, deal: str, budget_given: bool = False, deposit_max_man: float | None = None) -> str:
     """'무학(1998년) 3억 5,000만·2건' / 예산을 줬으면 '건영1(1984년) 3억·예산 안 3건'.
+    월세는 실제 계약 1건의 보증금과 월세를 함께 쓴다: 'TK반포(2023년) 보증금 1,000만 / 월 55만·예산 안 1건'.
+    대표 계약의 보증금이 예산을 넘으면 판정에 쓴 환산 월 부담을 괄호로 덧붙인다.
     파이썬 3.11에서도 돌도록 f-string 안에서 같은 따옴표를 겹쳐 쓰지 않는다."""
     built = f"({example['build_year']}년)" if example.get("build_year") else ""
+    if deal != "전세" and example.get("example_deposit_man") is not None and example.get("example_rent_man") is not None:
+        deposit, rent = example["example_deposit_man"], example["example_rent_man"]
+        contract = f"보증금 {money(deposit)} / 월 {half_up(rent)}만"
+        if budget_given and "budget_deals" in example:
+            if example["budget_deals"]:
+                note = ""
+                if (deposit_max_man is not None and deposit > deposit_max_man
+                        and example.get("example_burden_man") is not None):
+                    note = f"(보증금 {money(deposit_max_man)}이면 월 {half_up(example['example_burden_man'])}만쯤)"
+                return f"{example['name']}{built} {contract}{note}·예산 안 {example['budget_deals']}건"
+            return f"{example['name']}{built} {contract}·{example['deals']}건(예산 밖)"
+        return f"{example['name']}{built} {contract}·{example['deals']}건"
     if budget_given and "budget_deals" in example:
         if example["budget_deals"]:
             median = example["budget_median_man"]
@@ -800,13 +847,13 @@ def render(result: dict) -> str:
     if results:
         lines += ["", "## 동네별 시세 예시와 매물 확인"]
         for item in results:
-            examples = ", ".join(example_text(c, item["price"]["deal"], budget_given)
+            examples = ", ".join(example_text(c, item["price"]["deal"], budget_given, cond.get("deposit_max_man"))
                                  for c in item.get("complexes", [])[:3])
             lines.append(f"- {item['name']}: {examples} · "
                          f"[네이버 부동산 지도에서 이 동네 보기]({item['links']['naver_land_map']})")
         lines += school_section(results)
         zone_mode = any((i.get("life") or {}).get("school") for i in results)
-        lines += ["", "## 동네 둘러볼 때 확인할 점", general_points(cond, zone_mode)]
+        lines += ["", "## 동네 둘러볼 때 확인할 점", general_points(cond, zone_mode, results)]
         all_no_station = all(no_station(item) for item in results)
         if all_no_station:
             brt = "(세종은 BRT) " if any(str(i.get("sido", "")).startswith("세종") for i in results) else ""
@@ -848,7 +895,10 @@ def render(result: dict) -> str:
     if stats.get("detached_excluded_deals"):
         lines.append(f"- 단독·다가구 계약 {stats['detached_excluded_deals']}건은 방 크기를 알 수 없어 예산 판단에서 뺐어요.")
     if cond.get("deal") == "월세" and cond.get("deposit_max_man") is not None:
-        lines.append("- 월세 예산 비교: 보증금이 예산을 넘은 만큼은 연 5%로 월세에 더해 봤어요(300만 초과 ≈ 월 1.25만).")
+        capped_total = stats.get("deposit_capped_deals") or 0
+        tail = f" 이번 조사에서는 {capped_total}건이 여기에 해당했어요." if capped_total else ""
+        lines.append("- 월세 예산 비교: 보증금이 예산을 넘은 만큼은 연 5%로 월세에 더해 봤어요(300만 초과 ≈ 월 1.25만). "
+                     "보증금이 예산의 2배(적어도 500만 더한 값)를 넘는 계약은 예산 밖으로 봤어요." + tail)
     lines += unverified_lines(result.get("unverified") or [])
     lines += ["", DISCLAIMER]
     return sanitize_tilde("\n".join(lines))
