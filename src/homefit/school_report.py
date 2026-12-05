@@ -5,12 +5,17 @@
 """
 from __future__ import annotations
 
+from .conditions import josa
 from .schools import FAR_WALK_MIN, OVERCROWDED_PER_CLASS, SMALL_SCHOOL_STUDENTS, has_section
 
 SCHOOL_SHORT = (("초등학교", "초"), ("중학교", "중"), ("고등학교", "고"))
 GRAD_NOTE = "졸업생 진학 인원은 학교가 공시한 값이에요. 학생 수가 적으면 해마다 크게 달라지고, 학교의 교육 수준을 뜻하지 않아요."
 SCHOOL_HEAD = ("통학구역과 학교군은 해마다 바뀔 수 있어요. 계약 전에 주소로 교육지원청이나 "
                "학구도안내서비스(schoolzone.emac.kr)에서 확인하세요.")
+# 학생 수를 보여 줄 차례인데 값이 없을 때만 덧붙이는 문장. 이유가 다르면 문장도 다르다.
+GAP_FAILED = "학생 수는 이번에 확인하지 못했어요."
+GAP_UNLINKED = "학교알리미 공시에서 이 학교를 찾지 못해 학생 수는 싣지 못했어요."
+GAP_EMPTY = "이 학교의 학생 수는 아직 공시되지 않았어요."
 NOT_FOUND_ZONE = "이 주소의 통학구역을 자료에서 찾지 못했어요. 교육지원청에 확인하세요."
 NOT_FOUND_MIDDLE = "이 주소의 중학교군을 자료에서 찾지 못했어요. 교육지원청에 확인하세요."
 
@@ -83,6 +88,17 @@ def facts_text(facts: dict | None, header_year: int | None) -> str | None:
     return ", ".join(parts) + note
 
 
+def gap_sentence(school: dict, header_year: int | None) -> str | None:
+    """학생 수가 없는 이유 한 문장. 값이 있거나, 키도 캐시도 없어 값 자체를 받지 않은 경우(문장 없음)는 None."""
+    if facts_text(school.get("facts"), header_year):
+        return None
+    if school.get("facts_gap") == "failed":
+        return GAP_FAILED
+    if school.get("facts_gap") == "unlinked":
+        return GAP_UNLINKED
+    return GAP_EMPTY if school.get("facts") else None   # 이었지만 학생 수 공시가 비어 있음(새 학교 등)
+
+
 def attrs_text(school: dict) -> str:
     facts = school.get("facts") or {}
     parts = [p for p in (facts.get("coedu"), school.get("founding") or facts.get("founding")) if p]
@@ -112,14 +128,13 @@ def elementary_lines(elementary: dict, plan: dict, header_year) -> list[str]:
     if elementary["status"] != "zone":
         return [nearby_text("초등학교", elementary.get("nearest"))]
     listed = elementary["schools"]
-    failed = elementary.get("facts_state") == "failed" and not any(s.get("facts") for s in listed)
     if elementary["joint"]:
         pieces = []
         for s in listed:
             detail = ", ".join(p for p in (walk_phrase(s) and f"걸어서 {walk_phrase(s)}",
                                            facts_text(s.get("facts"), header_year)) if p)
             pieces.append(s["name"] + (f"({detail})" if detail else ""))
-        text = "초등학교: 공동통학구역이에요. " + " · ".join(pieces)
+        text = "초등학교: 공동통학구역이에요. " + " · ".join(pieces) + "."
     else:
         s = listed[0]
         text = f"초등학교: {s['name']}"
@@ -131,8 +146,10 @@ def elementary_lines(elementary: dict, plan: dict, header_year) -> list[str]:
             text += f" {stat}."
     if elementary["varies"]:
         text += f" 단지에 따라 통학구역이 {'·'.join(elementary['varies'])}인 곳도 있어요."
-    if failed:
-        text += " 학생 수는 이번에 확인하지 못했어요."
+    for s in listed:
+        sentence = gap_sentence(s, header_year)
+        if sentence:
+            text += f" {short_school(s['name'])}: {sentence}" if elementary["joint"] else f" {sentence}"
     lines = [text]
     if plan.get("care"):
         for s in listed:
@@ -153,7 +170,6 @@ def middle_lines(middle: dict, plan: dict, header_year) -> tuple[list[str], bool
     if middle["status"] != "zone":
         return [nearby_text("중학교", middle.get("nearest"))], False
     listed = middle["schools"]
-    failed = middle.get("facts_state") == "failed" and not any(s.get("facts") for s in listed)
     first = listed[0]
     lines, grad_shown = [], False
     if middle["count"] == 1:
@@ -165,15 +181,16 @@ def middle_lines(middle: dict, plan: dict, header_year) -> tuple[list[str], bool
         near = " · ".join(f"{s['name']}{attrs_text(s)}{with_walk(s)}" for s in listed)
         lines.append(f"    - 가까운 순: {near}" + (f" · 그 밖 {middle['rest']}곳" if middle["rest"] else ""))
     else:
+        near_text = f"{first['name']}{with_walk(first)}"
         lines.append(f"중학교: {middle['zone_name']} {middle['count']}곳 가운데 배정돼요. "
-                     f"가까운 중학교는 {first['name']}{with_walk(first)}예요.")
+                     f"가까운 중학교는 {near_text}{josa(near_text, '이에요', '예요')}.")
     if plan.get("middle_facts"):
         for s in listed[:2]:
             stat = facts_text(s.get("facts"), header_year)
             if stat:
                 lines.append(f"{s['name']}: {stat}.")
-        if failed:
-            lines.append("중학교 학생 수는 이번에 확인하지 못했어요.")
+            elif gap_sentence(s, header_year):
+                lines.append(f"{s['name']}: {gap_sentence(s, header_year)}")
     if plan.get("grad"):
         for s in listed[:2]:
             grads = (s.get("facts") or {}).get("graduates")

@@ -840,6 +840,16 @@
 "radius_km": 4.4
 },
 {
+"code": "28275",
+"sido": "인천광역시",
+"sigungu": "서해구",
+"lat": 37.54543,
+"lon": 126.67603,
+"area_km2": 60,
+"area_source": "종류별 기본값",
+"radius_km": 4.4
+},
+{
 "code": "28290",
 "sido": "인천광역시",
 "sigungu": "검단구",
@@ -1343,11 +1353,41 @@
 "code": "41591",
 "sido": "경기도",
 "sigungu": "화성시 만세구",
-"lat": 37.19954,
-"lon": 126.83148,
-"area_km2": 700,
+"lat": 37.13771,
+"lon": 126.92567,
+"area_km2": 175.0,
 "area_source": "어림값",
-"radius_km": 14.9
+"radius_km": 7.5
+},
+{
+"code": "41593",
+"sido": "경기도",
+"sigungu": "화성시 효행구",
+"lat": 37.20918,
+"lon": 126.95918,
+"area_km2": 175.0,
+"area_source": "어림값",
+"radius_km": 7.5
+},
+{
+"code": "41595",
+"sido": "경기도",
+"sigungu": "화성시 병점구",
+"lat": 37.20875,
+"lon": 127.03609,
+"area_km2": 175.0,
+"area_source": "어림값",
+"radius_km": 7.5
+},
+{
+"code": "41597",
+"sido": "경기도",
+"sigungu": "화성시 동탄구",
+"lat": 37.19728,
+"lon": 127.09701,
+"area_km2": 175.0,
+"area_source": "어림값",
+"radius_km": 7.5
 },
 {
 "code": "41610",

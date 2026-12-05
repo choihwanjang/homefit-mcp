@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from homefit import schools
+from homefit import schoollink, schools
 from homefit.cache import PublicCache
 from homefit.conditions import KST, HomeConditions
 from homefit.home_search import search
@@ -23,6 +23,7 @@ from homefit.models import ResolvedLocation
 from homefit.report import check_points, life_text, render
 from homefit.school_report import school_cell, school_points, school_section
 from homefit.schoolinfo import (
+    Breaker,
     SchoolInfo,
     care_payload,
     elementary_payload,
@@ -36,7 +37,6 @@ sys.path.insert(0, str(TOOLS))
 
 import build_school_zones as builder
 import schoolgeo as geo
-import schoollink
 
 NOW = datetime(2026, 12, 4, 22, tzinfo=KST)
 
@@ -48,7 +48,7 @@ def square(x0, y0, x1, y1):
 # ---------------------------------------------------------------------------
 # 합성 학교 자료(WGS84, 경도 127.00~127.03 · 위도 37.50~37.52)
 # ---------------------------------------------------------------------------
-def make_db(path, zones, schools_rows, members, links=(), meta=None):
+def make_db(path, zones, schools_rows, members, meta=None):
     """zones: (id, kind, name, polygons). schools_rows: dict 목록. members: (zone_id, school_id)."""
     db = sqlite3.connect(path)
     for statement in schools.SCHEMA:
@@ -65,7 +65,6 @@ def make_db(path, zones, schools_rows, members, links=(), meta=None):
                    (row["id"], row["name"], row["level"], row["founding"], row["school_type"], row["branch"],
                     row["status"], row["open"], row["lat"], row["lon"], row["office"], row["address"]))
     db.executemany("INSERT INTO zone_school VALUES (?,?)", list(members))
-    db.executemany("INSERT INTO school_link VALUES (?,?,?)", list(links))
     for key, value in {"source_date": "2026-09-20", **(meta or {})}.items():
         db.execute("INSERT INTO meta VALUES (?,?)", (key, str(value)))
     db.commit()
@@ -372,8 +371,7 @@ def test_graduate_columns_are_off_until_their_meaning_is_known():
 
 def facts_cache(tmp_path, codes_to_payload, level="초", region="11000"):
     cache = PublicCache(tmp_path / "public.sqlite3")
-    cache.facts_put(level, 2026, {c: {**p, "year": 2026} for c, p in codes_to_payload.items()}, "warm")
-    cache.facts_mark(region, level, 2026, "warm")
+    cache.facts_replace(region, level, 2026, {c: {**p, "year": 2026} for c, p in codes_to_payload.items()}, "warm")
     return cache
 
 
@@ -403,15 +401,6 @@ def test_facts_from_cache_fill_the_section(tmp_path, monkeypatch):
     assert "초등학교: 아름초등학교, 걸어서 약 " in text and "전교생 1,006명, 학급당 22.9명." in text
     assert "돌봄교실: 오후 3실(참여 70명)." in text
     assert path.exists()
-
-
-def test_school_link_is_used_for_facts(tmp_path, monkeypatch):
-    path = standard_db(tmp_path, monkeypatch)
-    sqlite3.connect(path).execute("INSERT INTO school_link VALUES ('E1', 'S010000737', 'name')").connection.commit()
-    schools.reset_for_tests()
-    cache = facts_cache(tmp_path, {"S010000737": elementary_payload(REAL_ELEMENTARY)})
-    out = run_summary({"elem_line": True, "elem_facts": True}, [pt(127.005, 37.51)], SchoolInfo("", cache))
-    assert out["elementary"]["schools"][0]["facts"]["students"] == 1006
 
 
 def mock_info(tmp_path, handler, key="K"):
@@ -646,7 +635,7 @@ def test_server_info_reports_school_state(tmp_path, monkeypatch):
     schools.reset_for_tests()
     monkeypatch.delenv("SCHOOLINFO_API_KEY", raising=False)
     info = server.get_server_info()
-    assert info["version"] == "0.5.2" and info["keys_configured"]["schoolinfo"] is False
+    assert info["version"] == "0.5.3" and info["keys_configured"]["schoolinfo"] is False
     assert info["school_zones"]["loaded"] is False
     standard_db(tmp_path, monkeypatch)
     monkeypatch.setenv("SCHOOLINFO_API_KEY", "x")
@@ -744,8 +733,8 @@ def write_raw(raw: Path, *, with_prj=True, drop_east=False):
 
 def build_args(tmp_path, **overrides):
     values = {"epsg": None, "id_field": None, "name_field": None, "source_date": None,
-              "cache": str(tmp_path / "none.sqlite3"), "samples": str(tmp_path / "samples.json"),
-              "accept_count_change": False, "max_empty_zones": 0, "files": {}}
+              "samples": str(tmp_path / "samples.json"),
+              "accept_count_change": False, "max_empty_zones": None, "files": {}}
     values.update(overrides)
     return SimpleNamespace(**values)
 
@@ -816,44 +805,6 @@ def test_build_aborts_on_row_count_drop_and_keeps_old_file(tmp_path):
     builder.build(raw, out, build_args(tmp_path, accept_count_change=True), log=lambda *_: None)   # 알고 받으면 바뀐다
 
 
-def seed_basics(tmp_path, codes_by_name):
-    cache = PublicCache(tmp_path / "basics.sqlite3")
-    cache.facts_put("초", 2026, {code: {"name": name, "office": "세종특별자치시교육청", "lat": 36.5, "lon": 127.0}
-                                for code, name in codes_by_name.items()}, "warm")
-    return tmp_path / "basics.sqlite3"
-
-
-def test_build_aborts_on_low_link_rate_and_links_when_complete(tmp_path):
-    raw, out = tmp_path / "raw", tmp_path / "out.sqlite3"
-    write_raw(raw)
-    low = seed_basics(tmp_path, {"S1": "아름초등학교"})   # 늘봄초·아름중은 학교알리미에 없다 → 3곳 중 1곳만 이어진다
-    with pytest.raises(builder.BuildError) as error:
-        builder.build(raw, out, build_args(tmp_path, cache=str(low)), log=lambda *_: None)
-    assert "98%" in str(error.value) and not out.exists()
-    cache = PublicCache(tmp_path / "full.sqlite3")
-    cache.facts_put("초", 2026, {"S1": {"name": "아름초등학교", "office": "세종특별자치시교육청"},
-                                "S2": {"name": "늘봄초등학교", "office": "세종특별자치시교육청"}}, "warm")
-    cache.facts_put("중", 2026, {"S3": {"name": "아름중학교", "office": "세종특별자치시교육청"}}, "warm")
-    builder.build(raw, out, build_args(tmp_path, cache=str(tmp_path / "full.sqlite3")), log=lambda *_: None)
-    db = schools.ZoneDB(out)
-    assert db.code_of("E1") == "S1" and db.code_of("M1") == "S3"
-
-
-def test_school_link_by_code_name_near():
-    basics = {"S000": {"name": "가나초등학교", "office": "서울특별시강남서초교육지원청", "lat": 37.5, "lon": 127.0},
-              "S101": {"name": "서울다라초등학교", "office": "서울특별시강동송파교육지원청", "lat": 37.52, "lon": 127.1},
-              "S201": {"name": "마바초등학교", "office": "서울특별시강남서초교육지원청", "lat": 37.50, "lon": 127.00},
-              "S202": {"name": "마바초등학교", "office": "서울특별시강남서초교육지원청", "lat": 37.60, "lon": 127.20}}
-    zone = [{"id": "S000", "name": "가나초등학교", "level": "초", "office": "서울", "lat": None, "lon": None},   # 같은 코드
-            {"id": "Z2", "name": "서울다라 초등학교(분교)", "level": "초", "office": "서울특별시교육청", "lat": None, "lon": None},   # 이름
-            {"id": "Z3", "name": "마바초", "level": "초", "office": "서울특별시강남서초교육지원청", "lat": 37.5001, "lon": 127.0002},   # 이름 둘 → 좌표
-            {"id": "Z4", "name": "없는초등학교", "level": "초", "office": "", "lat": 37.5, "lon": 127.0}]   # 못 잇는다
-    links, failed = schoollink.link_schools(zone, basics)
-    assert links["S000"] == ("S000", "code") and links["Z2"] == ("S101", "name") and links["Z3"] == ("S201", "near")
-    assert "Z4" not in links and failed == ["없는초등학교(Z4)"]
-    assert schoollink.normalize_name("서울 다라 초등학교 (구)") == "서울다라초"
-
-
 def test_build_samples_are_checked(tmp_path):
     raw = tmp_path / "raw"
     write_raw(raw)
@@ -907,3 +858,409 @@ def test_attribution_includes_school_sources_only_when_school_data_was_used(tmp_
     used, _ = run_search(conditions(household="가족", family={"stage": "초등"}))
     assert "한국교육시설안전원" in used["attribution"] and "학교알리미" in used["attribution"]
     assert render(used).count("## 학교") == 1
+
+
+# ===========================================================================
+# v0.5.3: 학교알리미 값을 검색할 때 받고, 학구도 학교와 그 시군구 목록 안에서 잇는다
+# ===========================================================================
+# --- 연결 규칙(schoollink.match) -------------------------------------------
+def link_row(name, **extra):
+    return {"name": name, "office": "서울특별시강남서초교육지원청", "lat": 37.5, "lon": 127.0, "closed": False,
+            "students": 500, **extra}
+
+
+def link_school(name="가나초등학교", **extra):
+    return {"id": "Z1", "name": name, "office": "서울특별시교육청", "lat": 37.5, "lon": 127.0, **extra}
+
+
+def test_match_single_name_links_even_when_offices_differ():
+    school = link_school(office="한국교원대학교")   # 국립 부설학교: 두 자료의 교육청 이름이 원래 다르다
+    assert schoollink.match(school, {"S1": link_row("가나초등학교", office="충청북도청주교육지원청")}, own=False) == ("S1", "name")
+
+
+def test_match_far_single_name_links_only_in_the_schools_own_region():
+    school = link_school(lat=37.6)   # 두 자료의 좌표가 11km 떨어져 있다
+    rows = {"S1": link_row("가나초등학교")}
+    assert schoollink.match(school, rows, own=False) is None
+    assert schoollink.match(school, rows, own=True) == ("S1", "name")
+
+
+def test_match_two_names_prefers_the_row_with_published_students():
+    rows = {"S1": link_row("가나초등학교", students=None), "S2": link_row("가나초등학교", students=300)}
+    assert schoollink.match(link_school(), rows, own=True) == ("S2", "published")
+
+
+def test_match_two_names_split_by_office():
+    rows = {"S1": link_row("가나초등학교", office="서울특별시강동송파교육지원청"),
+            "S2": link_row("가나초등학교", office="서울특별시강남서초교육지원청")}
+    assert schoollink.match(link_school(office="서울특별시강남서초교육지원청"), rows, own=True) == ("S2", "office")
+
+
+def test_match_two_names_split_by_coordinates_or_not_linked():
+    rows = {"S1": link_row("가나초등학교", lat=37.5001, lon=127.0001), "S2": link_row("가나초등학교", lat=37.5015, lon=127.0)}
+    school = link_school(office="서울특별시강남서초교육지원청")
+    assert schoollink.match(school, rows, own=True) == ("S1", "near")
+    same = {"S1": link_row("가나초등학교"), "S2": link_row("가나초등학교")}   # 둘 다 같은 좌표
+    assert schoollink.match(school, same, own=True) is None
+    only_one_near = {"S1": link_row("가나초등학교", lat=37.5002), "S2": link_row("가나초등학교", lat=37.6)}
+    assert schoollink.match(school, only_one_near, own=True) == ("S1", "near")
+
+
+def test_match_ignores_closed_rows_and_never_links_by_coordinates_alone():
+    assert schoollink.match(link_school(), {"S1": link_row("가나초등학교", closed=True)}, own=True) is None
+    assert schoollink.match(link_school(), {"S1": link_row("다라초등학교")}, own=True) is None   # 같은 자리, 다른 이름
+    assert schoollink.match({"id": "S1", "name": "엉뚱"}, {"S1": link_row("다라초등학교")}, own=True) == ("S1", "code")
+
+
+def test_match_name_normalization():
+    norm = schoollink.normalize_name
+    assert norm("이화·금란중학교") == norm("이화금란중") == "이화금란중"
+    assert norm("서울 다라 초등학교 (구)") == "서울다라초" and norm("부천 ? 중학교") == "부천중"
+    assert norm("가나초등학교") == norm("가나초") == "가나초"
+
+
+# --- 받기(SchoolInfo) -------------------------------------------------------
+ELEM_KIND, MIDDLE_KIND = "02", "03"
+
+
+def roster_rows(api, roster):
+    out = []
+    for s in roster:
+        if api == "0":
+            out.append({"SCHUL_CODE": s["code"], "SCHUL_NM": s["name"], "CLOSE_YN": s.get("closed", "N"),
+                        "JU_ORG_NM": s.get("office", "합성교육지원청"), "LTTUD": s.get("lat"), "LGTUD": s.get("lon"),
+                        "COEDU_SC_CODE": "남녀공학"})
+        elif s.get("students") is None:
+            continue
+        elif api == "09":
+            out.append({**REAL_ELEMENTARY, "SCHUL_CODE": s["code"], "COL_S_SUM": s["students"]})
+        elif api == "59":
+            out.append({**REAL_CARE, "SCHUL_CODE": s["code"]})
+        elif api == "62":
+            out.append({**REAL_MIDDLE, "SCHUL_CODE": s["code"], "COL_FGR_SUM": s["students"]})
+    return out
+
+
+def roster_handler(rosters, seen=None, pause=0.0, flight=None, unpublished_year=None):
+    """학교알리미 모의 서버. rosters: {(시군구, 학교급 코드): [{code, name, students, ...}]}."""
+    async def handler(request):
+        params = request.url.params
+        api, year, sgg, kind = params["apiType"], params["pbanYr"], params["sggCode"], params["schulKndCode"]
+        if seen is not None:
+            seen.append((api, year, sgg, kind))
+        if flight is not None:
+            flight["now"] += 1
+            flight["max"] = max(flight["max"], flight["now"])
+        if pause:
+            await asyncio.sleep(pause)
+        if flight is not None:
+            flight["now"] -= 1
+        if unpublished_year and year == str(unpublished_year) and api != "0":
+            return httpx.Response(200, json={"resultCode": "fail", "resultMsg": "선택하신 항목은 해당 연도에 공시되지 않은 항목으로 제공이 불가합니다."})
+        return httpx.Response(200, json={"resultCode": "success", "resultMsg": "성공",
+                                         "list": roster_rows(api, rosters.get((sgg, kind), []))})
+    return handler
+
+
+def shift_fetch_time(path, seconds):
+    con = sqlite3.connect(path)
+    con.execute("UPDATE school_facts_fetch SET fetched_at = fetched_at - ?", (seconds,))
+    con.commit()
+    con.close()
+
+
+def test_fresh_cache_makes_no_calls_and_stale_rows_are_replaced_as_a_whole(tmp_path):
+    cache = PublicCache(tmp_path / "p.sqlite3")
+    cache.facts_replace("11680", "초", 2026, {"S1": {"name": "가나초", "year": 2026}, "S2": {"name": "다라초", "year": 2026}})
+    seen = []
+    info = mock_info(tmp_path, roster_handler({}, seen))
+    info.cache = cache
+    rows, state = asyncio.run(info.region_rows("11680", "초"))
+    assert state == "ok" and set(rows) == {"S1", "S2"} and not seen and info.calls == 0
+    shift_fetch_time(cache.path, 8 * 86400)   # 7일이 지났다
+    seen.clear()
+    info = SchoolInfo("K", cache, transport=httpx.MockTransport(roster_handler(
+        {("11680", ELEM_KIND): [{"code": "S1", "name": "가나초등학교", "students": 400}]}, seen)), year=2026)
+    rows, state = asyncio.run(info.region_rows("11680", "초"))
+    assert state == "ok" and set(rows) == {"S1"} and rows["S1"]["students"] == 400   # 사라진 S2의 줄이 남지 않는다
+    assert len(seen) == 3 and set(cache.facts_rows("11680", "초")) == {"S1"}
+
+
+def test_items_are_requested_in_parallel_with_unchanged_call_counts(tmp_path):
+    flight, seen = {"now": 0, "max": 0}, []
+    rosters = {("11680", ELEM_KIND): [{"code": "S1", "name": "가나초등학교", "students": 400}],
+               ("11680", MIDDLE_KIND): [{"code": "S2", "name": "다라중학교", "students": 300}]}
+    info = mock_info(tmp_path, roster_handler(rosters, seen, pause=0.05, flight=flight))
+    asyncio.run(info.region_rows("11680", "초"))
+    assert flight["max"] == 3 and len(seen) == 3      # 초등은 기본정보·학생 수·돌봄 3개가 동시에
+    flight.update(now=0, max=0)
+    asyncio.run(info.region_rows("11680", "중"))
+    assert flight["max"] == 2 and len(seen) == 5      # 중학교는 2개
+
+
+def test_unpublished_year_is_remembered_so_the_next_region_does_not_ask_again(tmp_path):
+    seen = []
+    rosters = {(code, ELEM_KIND): [{"code": f"S{code}", "name": "가나초등학교", "students": 400}] for code in ("11680", "11710")}
+    info = mock_info(tmp_path, roster_handler(rosters, seen, unpublished_year=2026))
+    rows, _ = asyncio.run(info.region_rows("11680", "초"))
+    assert rows["S11680"]["year"] == 2025 and len(seen) == 5      # 기본정보 1 + (올해 시도 → 지난해) x 2
+    seen.clear()
+    asyncio.run(info.region_rows("11710", "초"))
+    assert len(seen) == 3 and not [s for s in seen if s[0] != "0" and s[1] == "2026"]   # 올해를 다시 묻지 않는다
+
+
+def test_slow_schoolinfo_times_out_without_raising_and_the_breaker_opens_then_closes(tmp_path):
+    now = [1000.0]
+    breaker = Breaker(clock=lambda: now[0])
+    info = SchoolInfo("K", PublicCache(tmp_path / "slow.sqlite3"), year=2026, breaker=breaker, level_timeout=0.05,
+                      transport=httpx.MockTransport(roster_handler({}, pause=1.0)))
+    assert asyncio.run(info.region_rows("11680", "초")) == ({}, "failed")
+    assert asyncio.run(info.region_rows("11710", "초")) == ({}, "failed")
+    calls = info.calls
+    assert breaker.blocked() and calls == 6
+    assert asyncio.run(info.region_rows("11740", "초")) == ({}, "failed") and info.calls == calls   # 차단 중에는 나가지 않는다
+    now[0] += 121
+    assert not breaker.blocked()   # 2분 뒤 한 번 시험해 본다
+    fast = SchoolInfo("K", PublicCache(tmp_path / "slow.sqlite3"), year=2026, breaker=breaker,
+                      transport=httpx.MockTransport(roster_handler(
+                          {("11740", ELEM_KIND): [{"code": "S1", "name": "가나초등학교", "students": 400}]})))
+    rows, state = asyncio.run(fast.region_rows("11740", "초"))
+    assert state == "ok" and "S1" in rows and breaker.fails == 0 and fast.calls == 3
+
+
+def test_failure_is_remembered_within_the_search_and_not_asked_twice(tmp_path):
+    seen = []
+    info = mock_info(tmp_path, lambda request: (seen.append(1), httpx.Response(500))[1])
+    assert asyncio.run(info.region_rows("11680", "초")) == ({}, "failed")
+    count = len(seen)
+    assert asyncio.run(info.region_rows("11680", "초")) == ({}, "failed") and len(seen) == count
+
+
+def test_stale_cache_with_failed_refresh_keeps_old_rows_and_state_ok(tmp_path):
+    cache = PublicCache(tmp_path / "stale.sqlite3")
+    cache.facts_replace("11680", "초", 2025, {"S1": {"name": "가나초", "students": 400, "year": 2025}})
+    shift_fetch_time(cache.path, 30 * 86400)
+    info = SchoolInfo("K", cache, year=2026, transport=httpx.MockTransport(lambda request: httpx.Response(500)))
+    rows, state = asyncio.run(info.region_rows("11680", "초"))
+    assert state == "ok" and rows["S1"]["year"] == 2025   # 값에 든 공시 연도는 보고서에 그대로 나간다
+
+
+def test_auth_error_blocks_ten_minutes_and_is_not_remembered_as_empty(tmp_path):
+    seen = []
+
+    def handler(request):
+        seen.append(1)
+        return httpx.Response(200, json={"resultCode": "fail", "resultMsg": "인증키가 유효하지 않습니다."})
+    info = mock_info(tmp_path, handler)
+    assert asyncio.run(info.region_rows("11680", "초")) == ({}, "failed")
+    assert info.cache.facts_marker("11680", "초") is None and info.breaker.blocked()
+    before = len(seen)
+    assert asyncio.run(info.region_rows("11710", "초")) == ({}, "failed") and len(seen) == before
+
+
+def test_no_key_and_no_cache_means_none_with_zero_calls(tmp_path):
+    info = SchoolInfo("", PublicCache(tmp_path / "none.sqlite3"))
+    assert asyncio.run(info.region_rows("11680", "초")) == ({}, "none") and info.calls == 0
+
+
+def test_old_shape_school_facts_table_is_replaced_when_the_cache_is_opened(tmp_path):
+    path = tmp_path / "old.sqlite3"
+    con = sqlite3.connect(path)
+    con.execute("CREATE TABLE school_facts (school_code TEXT, level TEXT, year INTEGER, round TEXT, payload_json TEXT,"
+                " fetched_at REAL, PRIMARY KEY (school_code, level))")
+    con.execute("CREATE TABLE school_facts_fetch (region TEXT, level TEXT, year INTEGER, source TEXT, fetched_at REAL,"
+                " PRIMARY KEY (region, level))")
+    con.execute("INSERT INTO school_facts VALUES ('S1', '초', 2026, 'warm', '{}', 1.0)")
+    con.execute("INSERT INTO school_facts_fetch VALUES ('11680', '초', 2026, 'warm', 1.0)")
+    con.commit()
+    con.close()
+    cache = PublicCache(path)
+    assert cache.facts_marker("11680", "초") is None and cache.facts_rows("11680", "초") == {}
+    cache.facts_replace("11680", "초", 2026, {"S1": {"name": "가나초"}})
+    assert cache.facts_rows("11680", "초") == {"S1": {"name": "가나초"}}
+
+
+# --- 붙이기(attach_facts) ---------------------------------------------------
+def set_addresses(path, mapping):
+    con = sqlite3.connect(path)
+    con.executemany("UPDATE school SET address=? WHERE id=?", [(address, sid) for sid, address in mapping.items()])
+    con.commit()
+    con.close()
+    schools.reset_for_tests()
+
+
+def test_facts_come_from_the_neighborhood_region_only(tmp_path, monkeypatch):
+    standard_db(tmp_path, monkeypatch)
+    seen = []
+    rosters = {("11680", ELEM_KIND): [{"code": "S100", "name": "아름초등학교", "students": 1006}]}
+    out = run_summary({"elem_line": True, "elem_facts": True, "care": True}, [pt(127.005, 37.51)],
+                      mock_info(tmp_path, roster_handler(rosters, seen)), "11680")
+    school = out["elementary"]["schools"][0]
+    assert school["facts"]["students"] == 1006 and school["facts"]["care"]["pm"]["rooms"] == 3 and "facts_gap" not in school
+    assert {s[2] for s in seen} == {"11680"} and {s[3] for s in seen} == {ELEM_KIND}
+    assert "address" not in school["facts"] and "lat" not in school["facts"]   # 응답에는 공시 값만 싣는다
+
+
+def test_middle_school_in_the_neighbor_region_is_found_through_its_address(tmp_path, monkeypatch):
+    path = standard_db(tmp_path, monkeypatch)
+    from homefit.regions import code_from_address
+    assert code_from_address("경기도 구리시 교문동 1") == "41310"
+    set_addresses(path, {"M1": "경기도 구리시 교문동 1", "M2": "경기도 구리시 인창동 2", "M3": "경기도 구리시 수택동 3"})
+    seen = []
+    rosters = {("41310", MIDDLE_KIND): [{"code": "S9", "name": "구리여자중학교", "students": 500, "lat": 37.5102, "lon": 127.0161}]}
+    out = run_summary({"middle_line": True, "middle_facts": True}, [pt(127.005, 37.51)],
+                      mock_info(tmp_path, roster_handler(rosters, seen)), "11680")
+    by_name = {s["name"]: s for s in out["middle"]["schools"]}
+    assert by_name["구리여자중학교"]["facts"]["students"] == 500   # 첫째(11680)에서 못 찾아 둘째(주소의 시군구)에서 이었다
+    assert by_name["교문중학교"]["facts_gap"] == "unlinked" and "facts" not in by_name["교문중학교"]
+    assert {s[2] for s in seen} == {"11680", "41310"}
+
+
+def test_two_neighborhoods_in_one_region_fetch_once(tmp_path, monkeypatch):
+    standard_db(tmp_path, monkeypatch)
+    seen = []
+    rosters = {("11680", ELEM_KIND): [{"code": "S100", "name": "아름초등학교", "students": 1006}]}
+    info = mock_info(tmp_path, roster_handler(rosters, seen, pause=0.02))
+    plan = {"elem_line": True, "elem_facts": True}
+
+    async def both():
+        return await asyncio.gather(schools.school_summary(schools.get_zone_db(), [pt(127.005, 37.51)], plan, "11680", info),
+                                    schools.school_summary(schools.get_zone_db(), [pt(127.002, 37.505)], plan, "11680", info))
+    first, second = asyncio.run(both())
+    assert len(seen) == 3 and first["elementary"]["schools"][0]["facts"]["students"] == 1006
+    assert second["elementary"]["schools"][0]["facts"]["students"] == 1006
+
+
+def test_school_missing_from_the_list_is_unlinked_and_gets_no_other_schools_values(tmp_path, monkeypatch):
+    standard_db(tmp_path, monkeypatch)
+    rosters = {("11680", ELEM_KIND): [{"code": "S300", "name": "해오름초등학교", "students": 700}]}
+    out = run_summary({"elem_line": True, "elem_facts": True}, [pt(127.025, 37.515)],
+                      mock_info(tmp_path, roster_handler(rosters)), "11680")
+    by_name = {s["name"]: s for s in out["elementary"]["schools"]}
+    assert by_name["해오름초등학교"]["facts"]["students"] == 700 and "facts_gap" not in by_name["해오름초등학교"]
+    assert by_name["달빛초등학교"]["facts_gap"] == "unlinked" and "facts" not in by_name["달빛초등학교"]
+    assert out["elementary"]["facts_state"] == "ok"
+
+
+# --- 보고서 문장 ------------------------------------------------------------
+GAP_FAILED = "학생 수는 이번에 확인하지 못했어요."
+GAP_UNLINKED = "학교알리미 공시에서 이 학교를 찾지 못해 학생 수는 싣지 못했어요."
+GAP_EMPTY = "이 학교의 학생 수는 아직 공시되지 않았어요."
+
+
+def gap_item(**school_extra):
+    item = elem_item()
+    entry = item["life"]["school"]["elementary"]["schools"][0]
+    entry.pop("facts")
+    entry.update(school_extra)
+    return item
+
+
+def text_of(item):
+    return "\n".join(school_section([item]))
+
+
+def test_gap_sentences_are_distinct_for_unlinked_failed_empty_and_silent_for_none():
+    unlinked, failed = text_of(gap_item(facts_gap="unlinked")), text_of(gap_item(facts_gap="failed"))
+    empty = text_of(gap_item(facts={"year": 2026, "coedu": None}))
+    silent = text_of(gap_item())
+    assert GAP_UNLINKED in unlinked and GAP_FAILED not in unlinked and GAP_EMPTY not in unlinked
+    assert GAP_FAILED in failed and GAP_UNLINKED not in failed
+    assert GAP_EMPTY in empty and GAP_FAILED not in empty and GAP_UNLINKED not in empty
+    assert not any(sentence in silent for sentence in (GAP_FAILED, GAP_UNLINKED, GAP_EMPTY)) and "아름초등학교" in silent
+
+
+def test_joint_zone_gap_sentence_names_only_the_school_it_is_about():
+    item = elem_item()
+    block = item["life"]["school"]["elementary"]
+    block.update(joint=True, schools=[
+        {"id": "E3", "name": "가람초등학교", "distance_m": 100, "walk_min": 2, "facts": {"students": 700, "per_class": 24.0, "year": 2026}},
+        {"id": "E4", "name": "나래초등학교", "distance_m": 200, "walk_min": 3, "facts_gap": "unlinked"}])
+    text = text_of(item)
+    assert f"나래초: {GAP_UNLINKED}" in text and "가람초:" not in text and "전교생 700명" in text
+
+
+def test_middle_gap_sentence_is_for_the_unlinked_school_only():
+    middle = {"status": "zone", "zone_name": "구리 제1학교군", "count": 2, "rest": 0, "schools": [
+        {"id": "M1", "name": "교문중학교", "distance_m": 400, "walk_min": 6, "facts": {"students": 742, "per_class": 27.5, "year": 2026}},
+        {"id": "M2", "name": "구리여자중학교", "distance_m": 700, "walk_min": 10, "facts_gap": "unlinked"}]}
+    item = {"name": "구리시 교문동", "life": {"school": {"plan": {"middle_line": True, "middle_facts": True}, "middle": middle,
+                                                     "basis_complex": "한성", "zone_data_date": "2026-09-20"}}}
+    text = text_of(item)
+    assert f"구리여자중학교: {GAP_UNLINKED}" in text and "교문중학교: 전교생 742명" in text
+    assert GAP_FAILED not in text
+
+
+def test_unlinked_school_gets_no_crowding_or_small_school_points():
+    points = [t for _, t in school_points(gap_item(facts_gap="unlinked"))]
+    assert not any("과밀" in t or "작은 학교" in t for t in points)
+
+
+# --- 서버 -------------------------------------------------------------------
+def test_results_with_failed_school_facts_are_not_settled_but_unlinked_ones_are():
+    from homefit import server
+    def result(state):
+        return {"unverified": [], "results": [{"life": {"school": {"elementary": {"facts_state": state}}}}]}
+    assert server.settled(result("ok")) and server.settled(result("none"))
+    assert not server.settled(result("failed"))   # 학교알리미가 잠깐 실패한 결과는 10분만 기억한다
+
+
+def test_search_finishes_with_zone_schools_even_when_schoolinfo_hangs(tmp_path, monkeypatch):
+    from homefit import server
+    standard_db(tmp_path, monkeypatch)
+    info = SchoolInfo("K", PublicCache(tmp_path / "hang.sqlite3"), year=2026, level_timeout=0.05,
+                      transport=httpx.MockTransport(roster_handler({}, pause=30)))
+    result, _ = run_search(conditions(household="가족", family={"stage": "초등"}), info)
+    report = result["report_markdown"]
+    assert result["results"] and "## 학교" in report and "아름초등학교" in report and "통학구역 아름초" in report
+    assert GAP_FAILED in report and not server.settled(result)
+
+
+# --- 가공 -------------------------------------------------------------------
+def test_build_needs_no_schoolinfo_and_writes_no_link_table(tmp_path):
+    raw, out = tmp_path / "raw", tmp_path / "out.sqlite3"
+    write_raw(raw)
+    meta = builder.build(raw, out, build_args(tmp_path), log=lambda *_: None)
+    con = sqlite3.connect(out)
+    tables = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    con.close()
+    assert "school_link" not in tables and "link_rate" not in meta and "link_rate" not in schools.ZoneDB(out).meta
+
+
+def test_build_allows_a_few_empty_elementary_zones_and_logs_their_names(tmp_path):
+    raw, out = tmp_path / "raw", tmp_path / "out.sqlite3"
+    write_raw(raw)
+    (raw / "학교학구도연계정보_20260920.csv").write_bytes(
+        "학구ID,학교ID,학교명,학교급,교육청\n1,E1,아름초등학교,초등학교,세종교육청\n11,M1,아름중학교,중학교,세종교육청\n".encode("cp949"))
+    logged = []
+    with pytest.raises(builder.BuildError) as error:   # 초등 통학구역 2개 중 1개가 비었다: 기본 허용은 0.5%(0개)
+        builder.build(raw, out, build_args(tmp_path), log=logged.append)
+    assert "허용 0개" in str(error.value) and not out.exists()
+    logged.clear()
+    builder.build(raw, out, build_args(tmp_path, max_empty_zones=1), log=logged.append)
+    assert out.exists() and any("늘봄초학구" in line for line in logged)   # 허용 안이면 통과하고 이름을 적는다
+    assert builder.allowed_empty_zones(7115) == 35 and builder.allowed_empty_zones(7115, 3) == 3
+
+
+# --- 시군구 코드 읽기와 점검 도구 -------------------------------------------
+def test_code_from_address_reads_sigungu_codes_from_the_table():
+    from homefit.regions import code_from_address
+    assert code_from_address("서울특별시 강남구 테헤란로 1") == "11680"
+    assert code_from_address("경기도 수원시 장안구 파장로 1") == "41111"
+    assert code_from_address("경기도 화성시 동탄구 반송동 1") == "41597"
+    assert code_from_address("경기도 화성시 봉담읍 1") is None      # 구가 빠진 주소는 읽지 못한다
+    assert code_from_address("세종특별자치시 한누리대로 1") is not None
+    assert code_from_address("인천광역시 서구 가정동 1") is None    # 옛 이름
+    assert code_from_address("") is None and code_from_address(None) is None
+
+
+def test_link_check_reports_rates_per_region_and_unread_addresses(tmp_path, monkeypatch):
+    import data_check_schools as check
+    path = standard_db(tmp_path, monkeypatch)
+    set_addresses(path, {"E1": "경기도 구리시 교문동 1", "E2": "경기도 구리시 인창동 2", "E3": "경기도 화성시 봉담읍 1"})
+    rosters = {("41310", ELEM_KIND): [{"code": "S1", "name": "아름초등학교", "students": 1}]}
+    info = mock_info(tmp_path, roster_handler(rosters))
+    result = asyncio.run(check.link_check(schools.get_zone_db(), info))
+    assert result["by_region"]["41310"] == [2, 1]   # 구리시 초등 2곳 중 아름초만 이어졌다
+    assert result["unknown_names"]["경기도 화성시"] == 1
+    assert {s["name"] for s in result["unlinked"]} >= {"늘봄초등학교", "해오름초등학교"}

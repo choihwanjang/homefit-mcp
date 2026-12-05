@@ -1,6 +1,6 @@
 """학구도 파일을 읽는 도우미(순수 파이썬, 추가 설치 없음). tools\\build_school_zones.py가 쓴다.
 
-- SHP 다각형 읽기(Polygon·PolygonZ·PolygonM), DBF 읽기(글자 부호 자동 판별: cp949 → utf-8)
+- SHP 다각형 읽기(Polygon·PolygonZ·PolygonM), DBF 읽기(글자 부호 자동 판별: utf-8 → cp949)
 - .prj를 읽어 WGS84(경도·위도)로 바꾸기(횡메르카토르 계열과 경위도 좌표계). 몰라보는 좌표계는 --epsg로 고르게 한다.
 - 도형 줄이기(Douglas-Peucker, 미터 단위 허용 오차), CSV 읽기, 폴더에서 파일 찾기
 """
@@ -272,7 +272,7 @@ def projection_from_prj(prj: str | None, epsg: int | None = None) -> Projection:
     return Projection(spec, re.search(r'PROJCS\["([^"]*)"', text, re.IGNORECASE).group(1))
 
 
-KOREA_BOX = (123.5, 132.5, 32.5, 39.5)   # 경도 최소·최대, 위도 최소·최대
+KOREA_BOX = (123.5, 132.5, 32.0, 39.5)   # 경도 최소·최대, 위도 최소·최대(제주 남쪽 바다 경계가 32.4대까지 내려옴)
 
 
 def in_korea(lon, lat) -> bool:

@@ -1,4 +1,5 @@
-"""통학구역(학구도) 자료로 '이 주소의 학교'를 찾는다. 실행 중 외부 호출은 없다(학교알리미 값은 schoolinfo.py가 맡는다).
+"""통학구역(학구도) 자료로 '이 주소의 학교'를 찾는다. 통학구역·학교 찾기에는 외부 호출이 없다.
+학교알리미 공시 값은 schoolinfo.py가 시군구 목록을 받아 오고, 학구도 학교와 잇는 일은 attach_facts가 그 자리에서 한다.
 
 자료는 tools/build_school_zones.py가 한국교육시설안전원 학구도 파일을 가공해 만든 sqlite 한 개다(읽기 전용으로 연다).
 파일이 없으면 get_zone_db()가 None을 돌려주고, 호출한 쪽은 예전 방식(카카오로 가까운 학교 찾기)으로 돈다.
@@ -7,6 +8,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import math
@@ -16,6 +18,8 @@ import zlib
 from datetime import date
 from pathlib import Path
 
+from .regions import code_from_address
+from .schoollink import match
 from .units import half_up
 
 log = logging.getLogger("homefit")
@@ -37,7 +41,6 @@ SCHEMA = (
     "CREATE TABLE zone_school (zone_id TEXT, school_id TEXT)",
     ("CREATE TABLE school (id TEXT PRIMARY KEY, name TEXT, level TEXT, founding TEXT, school_type TEXT, branch TEXT,"
      " status TEXT, open INTEGER, lat REAL, lon REAL, office TEXT, address TEXT)"),
-    "CREATE TABLE school_link (zone_school_id TEXT PRIMARY KEY, schoolinfo_code TEXT, how TEXT)",
     "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)",
     "CREATE INDEX zone_school_zone ON zone_school (zone_id)",
 )
@@ -94,14 +97,12 @@ class ZoneDB:
                                                  " ORDER BY id")]
         self.kinds = {zone["kind"] for zone in self.zones}
         self.schools = {row[0]: dict(zip(("id", "name", "level", "founding", "school_type", "status", "open", "lat",
-                                          "lon", "office"), row, strict=True))
+                                          "lon", "office", "address"), row, strict=True))
                         for row in self.db.execute("SELECT id, name, level, founding, school_type, status, open,"
-                                                   " lat, lon, office FROM school")}
+                                                   " lat, lon, office, address FROM school")}
         self.members: dict[str, list[str]] = {}
         for zone_id, school_id in self.db.execute("SELECT zone_id, school_id FROM zone_school"):
             self.members.setdefault(zone_id, []).append(school_id)
-        self.links = dict(self.db.execute("SELECT zone_school_id, schoolinfo_code FROM school_link"
-                                          " WHERE schoolinfo_code IS NOT NULL").fetchall())
         self.geoms: dict[str, list] = {}
 
     def geometry(self, zone_id: str):
@@ -144,9 +145,6 @@ class ZoneDB:
 
     def has_zone(self, kind: str) -> bool:
         return kind in self.kinds
-
-    def code_of(self, school_id: str) -> str:
-        return self.links.get(school_id, school_id)
 
 
 def distance_m(lon1, lat1, lon2, lat2) -> int:
@@ -321,18 +319,47 @@ def locate(db: ZoneDB, points: list[dict], plan: dict) -> dict:
     return out
 
 
-async def attach_facts(block: dict, level: str, region_code: str | None, info, db: ZoneDB, want_names: list[dict]):
-    """학교알리미 공시 값을 want_names(학교 entry 목록)에 붙인다. 상태는 block['facts_state']에 남긴다."""
-    if info is None or not region_code or not want_names:
-        block["facts_state"] = "none"
+FACT_KEYS = ("students", "classes", "per_class", "care", "graduates", "coedu", "founding", "year")
+
+
+async def attach_facts(block: dict, level: str, region_code: str | None, info, db: ZoneDB, wanted: list[dict]):
+    """학교알리미 공시 값을 wanted(학교 entry 목록)에 붙인다. 검색할 때 그 시군구 목록을 받아 그 안에서 학교를 찾는다.
+
+    볼 시군구: 첫째 동네의 시군구 코드, 둘째 학교 주소에서 읽은 시군구(첫째와 다르고 첫째에서 못 찾았을 때만).
+    못 이은 학교에는 이유를 facts_gap에 남긴다: unlinked(목록에서 찾지 못함) · failed(받지 못함). 다른 학교의 값은 붙이지 않는다.
+    block['facts_state']: failed(받지 못한 학교가 있음) · ok · none(키도 캐시도 없어 값 자체가 없음)."""
+    block["facts_state"] = "none"
+    if info is None or not wanted:
         return
-    codes = {s["id"]: db.code_of(s["id"]) for s in want_names}
-    found, state = await info.facts(region_code, level, list(codes.values()))
-    block["facts_state"] = state
-    for school in want_names:
-        facts = found.get(codes[school["id"]])
-        if facts:
-            school["facts"] = facts
+    fetched: dict[str, tuple[dict, str]] = {}
+    seen_states: list[str] = []
+    gaps = 0
+    for school in wanted:
+        detail = db.schools.get(school["id"]) or {"id": school["id"], "name": school["name"]}
+        own = code_from_address(detail.get("address"))
+        order = list(dict.fromkeys(region for region in (region_code, own) if region))
+        states, found = [], None
+        for region in order:
+            if region not in fetched:
+                fetched[region] = await info.region_rows(region, level)
+            rows, state = fetched[region]
+            states.append(state)
+            linked = match(detail, rows, own=region == own) if rows else None
+            if linked:
+                found = rows[linked[0]]
+                break
+        seen_states += states
+        if found is not None:
+            school["facts"] = {key: found[key] for key in FACT_KEYS if key in found}
+        elif "failed" in states:
+            school["facts_gap"] = "failed"
+            gaps += 1
+        elif "ok" in states:
+            school["facts_gap"] = "unlinked"
+    if gaps:
+        block["facts_state"] = "failed"
+    elif "ok" in seen_states:
+        block["facts_state"] = "ok"
 
 
 async def school_summary(db: ZoneDB, points: list[dict], plan: dict, region_code: str | None, info) -> dict:
@@ -340,8 +367,10 @@ async def school_summary(db: ZoneDB, points: list[dict], plan: dict, region_code
     out["plan"] = plan
     out["zone_data_date"] = db.meta.get("source_date")
     elementary, middle = out.get("elementary"), out.get("middle")
+    jobs = []
     if elementary and elementary["status"] == "zone" and plan.get("elem_facts"):
-        await attach_facts(elementary, "초", region_code, info, db, elementary["schools"])
+        jobs.append(attach_facts(elementary, "초", region_code, info, db, elementary["schools"]))
     if middle and middle["status"] == "zone":   # 남녀공학 여부(기본정보)도 이 값에서 오므로 중학교는 늘 붙인다
-        await attach_facts(middle, "중", region_code, info, db, middle["schools"])
+        jobs.append(attach_facts(middle, "중", region_code, info, db, middle["schools"]))
+    await asyncio.gather(*jobs)
     return out

@@ -3,6 +3,9 @@
     .venv\\Scripts\\python tools\\build_sigungu.py [--areas 넓이표.csv] [--out 경로]
 
 - 시군구 이름 목록은 아래 SEED(시도별, 일반구가 있는 시는 구 단위)다.
+- 이 목록은 손으로 관리하므로 행정구역이 개편되면(2026: 화성시 4개 구, 인천 서구·중구·동구 개편) 빠진다. 표를 만든 뒤
+  --lawd 법정동코드.txt(행정표준코드관리시스템 '법정동코드 전체자료')를 주면 그 원본에는 있는데 표에 없는 시군구를 알려 준다.
+  국토부 실거래 API의 LAWD_CD는 이 5자리를 그대로 쓰므로 표에 없는 시군구는 집 찾기 후보에서 통째로 빠진다.
 - 좌표와 법정동 코드(5자리)·시도·시군구 이름은 카카오가 돌려준 값을 그대로 쓴다(실행 중 역지오코딩과 같은 이름이 되도록).
 - radius_km = sqrt(넓이 / pi). 넓이(km2)는 --areas(code,area_km2 CSV, 통계청 행정구역 넓이표에서 만든 것)가 있으면 그 값,
   없으면 아래 AREAS의 어림값, 그것도 없으면 종류별 기본값(AREA_DEFAULT)을 쓴다. 반지름은 '닿을 수 있는지' 판정의
@@ -29,7 +32,8 @@ SEED = {
     "서울": "종로구 중구 용산구 성동구 광진구 동대문구 중랑구 성북구 강북구 도봉구 노원구 은평구 서대문구 마포구 양천구 강서구 구로구 금천구 영등포구 동작구 관악구 서초구 강남구 송파구 강동구",
     "부산": "중구 서구 동구 영도구 부산진구 동래구 남구 북구 해운대구 사하구 금정구 강서구 연제구 수영구 사상구 기장군",
     "대구": "중구 동구 서구 남구 북구 수성구 달서구 달성군 군위군",
-    "인천": "중구 동구 미추홀구 연수구 남동구 부평구 계양구 서구 강화군 옹진군",
+    # 2026년 개편: 중구→영종구·제물포구, 동구→제물포구, 서구→서해구·검단구(옛 코드 28110·28140·28260은 실거래가 0건이다).
+    "인천": "제물포구 영종구 미추홀구 연수구 남동구 부평구 계양구 서해구 검단구 강화군 옹진군",
     "광주": "동구 서구 남구 북구 광산구",
     "대전": "동구 중구 서구 유성구 대덕구",
     "울산": "중구 남구 동구 북구 울주군",
@@ -37,7 +41,7 @@ SEED = {
     "경기": ("수원시장안구 수원시권선구 수원시팔달구 수원시영통구 성남시수정구 성남시중원구 성남시분당구 의정부시 "
              "안양시만안구 안양시동안구 부천시원미구 부천시소사구 부천시오정구 광명시 평택시 동두천시 안산시상록구 안산시단원구 "
              "고양시덕양구 고양시일산동구 고양시일산서구 과천시 구리시 남양주시 오산시 시흥시 군포시 의왕시 하남시 "
-             "용인시처인구 용인시기흥구 용인시수지구 파주시 이천시 안성시 김포시 화성시 광주시 양주시 포천시 여주시 "
+             "용인시처인구 용인시기흥구 용인시수지구 파주시 이천시 안성시 김포시 화성시만세구 화성시효행구 화성시병점구 화성시동탄구 광주시 양주시 포천시 여주시 "
              "연천군 가평군 양평군"),
     "강원": "춘천시 원주시 강릉시 동해시 태백시 속초시 삼척시 홍천군 횡성군 영월군 평창군 정선군 철원군 화천군 양구군 인제군 고성군 양양군",
     "충북": "청주시상당구 청주시서원구 청주시흥덕구 청주시청원구 충주시 제천시 보은군 옥천군 영동군 증평군 진천군 괴산군 음성군 단양군",
@@ -73,6 +77,40 @@ AREAS = {
     "경북 구미시": 615, "제주 제주시": 978, "제주 서귀포시": 871,
 }
 AREA_DEFAULT = {"서울구": 25, "광역시구": 60, "일반구": 45, "시": 250, "군": 500}
+
+
+def lawd_sigungu(text: str) -> dict[str, str]:
+    """법정동코드 전체자료(탭 구분: 법정동코드, 법정동명, 폐지여부) → {시군구 5자리 코드: 이름}.
+    시도(앞 2자리만 있는 줄)와 읍면동 줄, 폐지된 줄, 일반구가 있는 시(수원시처럼 구 코드가 따로 있는 줄)는 뺀다."""
+    found: dict[str, str] = {}
+    for line in text.splitlines():
+        parts = [piece.strip() for piece in line.split("	")]
+        if len(parts) < 2 or not parts[0].isdigit() or len(parts[0]) != 10:
+            continue
+        code, name = parts[0], parts[1]
+        if code[5:] != "00000" or code[2:5] == "000":
+            continue
+        if len(parts) >= 3 and parts[2] and parts[2] != "존재":
+            continue
+        found[code[:5]] = name
+    return {code: name for code, name in found.items()
+            if not (code[4] == "0" and any(other != code and other[:4] == code[:4] for other in found))}
+
+
+def missing_from_table(lawd: dict[str, str], table_codes) -> dict[str, str]:
+    """법정동 원본에는 있는데 시군구 표에 없는 시군구."""
+    have = set(table_codes)
+    return {code: name for code, name in lawd.items() if code not in have}
+
+
+def read_text_any(path: Path) -> str:
+    raw = path.read_bytes()
+    for encoding in ("utf-8-sig", "cp949"):
+        try:
+            return raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", "replace")
 
 
 def split_name(sido_short: str, token: str) -> tuple[str, str]:
@@ -118,6 +156,7 @@ async def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--areas", help="code,area_km2 CSV(통계청 행정구역 넓이표에서 만든 것)")
     parser.add_argument("--out", default=str(OUT))
+    parser.add_argument("--lawd", help="법정동코드 전체자료 텍스트. 주면 표에 없는 시군구를 알려 준다")
     args = parser.parse_args()
     load_dotenv(ROOT / ".env")
     key = os.getenv("KAKAO_REST_API_KEY", "").strip()
@@ -160,6 +199,11 @@ async def main():
     print(f"{len(data)}곳 저장: {args.out}")
     for query, why in problems:
         print("확인 필요:", query, why)
+    if args.lawd:
+        gaps = missing_from_table(lawd_sigungu(read_text_any(Path(args.lawd))), rows)
+        for code, name in sorted(gaps.items()):
+            print("법정동 원본에는 있으나 표에 없음:", code, name, "(SEED에 더하세요)")
+        print("법정동 대조: " + ("빠진 시군구 없음" if not gaps else f"{len(gaps)}곳 빠짐"))
 
 
 if __name__ == "__main__":

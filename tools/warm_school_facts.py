@@ -1,14 +1,14 @@
-"""학교알리미 공시 값을 시군구마다 미리 받아 디스크 캐시(public.sqlite3의 school_facts 표)에 넣는다. 무료이고 호출 한도가 없다.
+"""서버를 켜기 전에 학교알리미 공시 값을 시군구마다 디스크 캐시(public.sqlite3의 school_facts 표)에 채워 두고 싶을 때만 쓰는 도구다(선택).
+서버는 검색할 때 그 시군구 목록을 알아서 받아 7일 보관하므로 이 도구를 돌리지 않아도 된다. 무료이고 호출 한도가 없다.
 
     .venv\\Scripts\\python tools\\warm_school_facts.py --dry-run            # 호출 없이 횟수만 센다
-    .venv\\Scripts\\python tools\\warm_school_facts.py                      # 전국(약 1,300회, 한 번에 4개씩, 10분 안팎)
+    .venv\\Scripts\\python tools\\warm_school_facts.py                      # 전국(약 1,300회, 한 번에 4개씩, 수 초)
     .venv\\Scripts\\python tools\\warm_school_facts.py --sido 서울 --limit 20
 
 - SCHOOLINFO_API_KEY는 .env에서 읽는다(화면에 출력하지 않는다). 없으면 이유를 알리고 멈춘다.
-- 시군구 252곳 x 학교급(초·중)마다 기본정보·학급 학생 수(·초등은 돌봄교실)를 받는다. 올해 공시가 아직 없으면 지난해 값을 쓰고 연도를 남긴다.
-- 이미 미리 받은 시군구·학교급은 건너뛴다(--refresh로 다시 받는다). 받은 값은 200일 동안 서버가 그대로 쓴다.
+- 시군구 표의 시군구 x 학교급(초·중)마다 기본정보·학급 학생 수(·초등은 돌봄교실)를 받는다. 올해 공시가 아직 없으면 지난해 값을 쓰고 연도를 남긴다.
+- 이미 미리 받은 시군구·학교급은 건너뛴다(--refresh로 다시 받는다). 서버는 받은 지 7일이 지난 값을 다시 받는다.
 - 인증 오류가 나면 키 활성화를 기다려야 할 수 있다. 첫 호출에서 멈추고 오류 코드를 알린다.
-- 해마다 5월 말(4월 공시 뒤)과 10월 말(9월 공시 뒤)에 --refresh로 다시 돌린다.
 """
 from __future__ import annotations
 
@@ -92,7 +92,6 @@ async def run(args) -> int:
                   "인증키를 막 발급받았다면 활성화까지 기다려야 할 수 있습니다. 받은 만큼은 저장돼 있어 다시 돌리면 이어집니다.")
             return 1
     print(f"\n완료: {done}/{len(jobs)}건, 학교 {schools:,}곳 저장" + (f", 실패 {len(failed)}건 {failed[:5]}" if failed else ""))
-    print("다음: tools\\build_school_zones.py를 다시 실행하면 학구도 학교와 학교알리미 학교가 이어집니다.")
     return 1 if failed else 0
 
 

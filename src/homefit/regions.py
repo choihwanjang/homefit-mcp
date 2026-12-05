@@ -216,3 +216,22 @@ async def plan_regions(conditions, workplaces, maps, public, max_regions: int = 
     plan.first = [region_dict(r) for r in first[:max_regions]]
     plan.reserve = [region_dict(r) for r in reserve]
     return plan
+
+
+def code_from_address(address: str | None) -> str | None:
+    """도로명·지번 주소 앞부분('경기도 수원시 장안구 …')에서 시군구 코드를 읽는다.
+    시도가 같고 시군구 이름이 가장 길게 맞는 줄의 코드. 모르면 None(옛 이름이거나, 구가 빠진 화성시처럼 못 읽는 주소)."""
+    from .market import sido_short  # 늦게 가져온다(market이 conditions를 거쳐 무겁다)
+    tokens = str(address or "").split()
+    if len(tokens) < 2:
+        return None
+    sido, rest = sido_short(tokens[0]), " ".join(tokens[1:])
+    rows = [row for row in load_table() if sido_short(row["sido"]) == sido]
+    if len(rows) == 1:   # 세종처럼 시도 하나가 시군구 하나인 곳
+        return str(rows[0]["code"])
+    best = None
+    for row in rows:
+        name = str(row["sigungu"])
+        if (rest == name or rest.startswith(name + " ")) and (best is None or len(name) > len(best["sigungu"])):
+            best = row
+    return None if best is None else str(best["code"])

@@ -41,7 +41,7 @@ for logger_name in ("httpx", "httpcore", "httpx2", "httpcore2"):
     logging.getLogger(logger_name).setLevel(logging.WARNING)
 log = logging.getLogger("homefit")
 
-VERSION = "0.5.2"
+VERSION = "0.5.3"
 INSTRUCTIONS = (
     "출퇴근·통학 조건과 전월세 예산으로 살 만한 동네(법정동)를 추천하는 서버입니다. "
     "국토교통부 최근 3개월 신규 전월세 계약, 도착 시각 기준 대중교통 시간, 생활·교육 인프라를 묶어 동네 순위와 보고서(report_markdown)를 만듭니다. "
@@ -150,6 +150,10 @@ def settled(result: dict[str, Any]) -> bool:
     for item in result.get("results") or []:
         gaps += [(value.get("error") or {}).get("code") for value in (item.get("life") or {}).values()
                  if isinstance(value, dict) and value.get("status") == "unverified" and value.get("error")]
+    for item in result.get("results") or []:   # 학교알리미가 잠깐 실패해 학생 수가 빠진 결과도 10분만 기억한다
+        school = (item.get("life") or {}).get("school") or {}
+        if any((school.get(level) or {}).get("facts_state") == "failed" for level in ("elementary", "middle")):
+            gaps.append("SCHOOLINFO_FAILED")
     return all(code in LASTING_GAPS for code in gaps)
 
 

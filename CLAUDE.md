@@ -40,12 +40,13 @@ src/homefit/
   report.py        report_markdown(표·가정·확인할 점·다시 쓸 양식) 생성
   life.py, local.py      생활 인프라(마트·역·소아과·학교·상권)
   schools.py       통학구역 찾기(school_zones.sqlite3를 읽기 전용으로 열어 점이 든 구역·학교를 계산, 외부 호출 없음)
-  schoolinfo.py    학교알리미 공시 값(미리 받은 표를 읽고, 없는 시군구만 키가 있을 때 받음)
+  schoolinfo.py    학교알리미 공시 값(검색할 때 시군구 목록을 받아 7일 보관, 학구도 학교와 그 자리에서 이음)
+  schoollink.py    학구도 학교 ↔ 학교알리미 학교 잇는 규칙(서버와 tools/data_check_schools.py --link가 같이 씀)
   school_report.py 보고서의 학교 부분(생활 칸, '## 학교' 절, 확인할 점, 데이터 기준)
   kakao.py, google_routes.py, public_data.py   외부 API 클라이언트
   cache.py, aio.py       공공데이터 SQLite 캐시, 동시 조회 도우미
   webui.py, web/         로컬 테스트 화면(127.0.0.1 전용)
-tools/             자료 가공 스크립트(build_sigungu, warm_region_index, 학군: build_school_zones, warm_school_facts, data_check_schools, schoolinfo_columns)
+tools/             자료 가공 스크립트(build_sigungu, warm_region_index, 학군: build_school_zones, data_check_schools, schoolinfo_columns, 선택: warm_school_facts)
 builder/           빌더 쪽 지시문·양식·스키마·설계 문서 (builder/README.md 참고)
 docs/              문서 지도 (기획서 docx는 저장소에 올리지 않음)
 tests/             pytest (외부 API는 합성 응답으로 대체)
@@ -82,7 +83,7 @@ tests/             pytest (외부 API는 합성 응답으로 대체)
 | `HOMEFIT_RESULT_CACHE_SECONDS`, `HOMEFIT_ROUTE_CACHE_SECONDS`, `HOMEFIT_KAKAO_CACHE_SECONDS` | 결과·경로·카카오 메모리 캐시 |
 | `HOMEFIT_DISABLE_TOOLS` | 끌 도구 목록, 예: `check_place,get_server_info` |
 | `HOMEFIT_TOOL_TIMEOUT` | 도구 실행 제한 시간 |
-| `SCHOOLINFO_API_KEY`, `HOMEFIT_SCHOOL_ZONES_PATH` | 학교알리미 키, 가공한 통학구역 자료 위치(없으면 가까운 학교 방식) |
+| `SCHOOLINFO_API_KEY`, `HOMEFIT_SCHOOL_ZONES_PATH` | 학교알리미 키(없으면 학교 이름·구역만), 가공한 통학구역 자료 위치(없으면 가까운 학교 방식) |
 
 로컬 서버를 빌더에 잇는 방법은 다음과 같다.
 

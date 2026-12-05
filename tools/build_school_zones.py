@@ -8,13 +8,16 @@
     초중등학교위치(CSV) · 학교학구도연계정보(CSV) · 교육행정구역(SHP, 쓰지 않음)
 
 확인되지 않은 형식(설계 0-2)은 이렇게 다룬다.
-- 좌표계: 각 SHP의 .prj를 읽어 WGS84로 바꾼다. .prj가 없거나 모르는 좌표계면 --epsg로 알려 주어야 한다. 바꾼 뒤 한국 범위(경도 123.5~132.5, 위도 32.5~39.5)를 벗어나면 멈춘다.
+- 좌표계: 각 SHP의 .prj를 읽어 WGS84로 바꾼다. .prj가 없거나 모르는 좌표계면 --epsg로 알려 주어야 한다. 바꾼 뒤 한국 범위(경도 123.5~132.5, 위도 32.0~39.5)를 벗어나면 멈춘다.
 - 글자 부호: DBF·CSV는 cp949를 먼저 읽고 안 되면 utf-8(둘 다 되면 한글이 더 많이 나오는 쪽).
 - 열 이름: 알려진 이름 후보에서 찾고, 못 찾으면 있는 열을 보여 주며 멈춘다(--id-field, --name-field로 지정).
-- 학교 ID: 학구도의 학교ID가 학교알리미 코드와 같으면 그대로, 아니면 이름·교육청·좌표로 잇는다(학교알리미 기본정보를 미리 받아 둔 경우).
+- 학교알리미는 보지 않는다. 학구도 학교와 학교알리미 학교를 잇는 일은 서버가 검색할 때 그 시군구 목록 안에서 한다
+  (src/homefit/schoollink.py). 그래서 이 스크립트는 원본 파일만 있으면 되고, 인터넷도 학교알리미 캐시도 필요 없고, 결과가 늘 같다.
+  연결 상태를 보고 싶으면 tools\\data_check_schools.py --link (경고만 한다).
 
-끝에 검사를 하고 하나라도 어긋나면 기존 파일을 바꾸지 않고 멈춘다: 구역·학교 수가 지난번의 ±5% 안인지, 모든 초등 통학구역에 학교가
-이어졌는지, 학교알리미와 이어진 비율이 98% 이상인지, 표본 좌표(tests/fixtures/school_zone_samples.json)가 기대와 같은지.
+끝에 검사를 하고 하나라도 어긋나면 기존 파일을 바꾸지 않고 멈춘다: 구역·학교 수가 지난번의 ±5% 안인지, 학교가 이어지지 않은
+초등 통학구역이 초등 통학구역의 0.5% 이하인지(넘지 않아도 이름은 모두 적는다), 표본 좌표(tests/fixtures/school_zone_samples.json)가
+기대와 같은지.
 """
 from __future__ import annotations
 
@@ -34,16 +37,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import schoolgeo as geo
 from schoolgeo import DataError
-from schoollink import MIN_LINK_RATE, link_schools
 
 from homefit.schools import SCHEMA, ZoneDB, encode_geom
 
 DEFAULT_RAW = PROJECT_DIR / "data" / "raw" / "school_zones"
 DEFAULT_OUT = PROJECT_DIR / "src" / "homefit" / "data" / "school_zones.sqlite3"
-DEFAULT_CACHE = PROJECT_DIR / ".cache" / "public.sqlite3"
 DEFAULT_SAMPLES = PROJECT_DIR / "tests" / "fixtures" / "school_zone_samples.json"
 SIMPLIFY_M = 5.0
 COUNT_TOLERANCE = 0.05
+EMPTY_ZONE_RATE = 0.005   # 학교가 이어지지 않은 초등 통학구역을 봐주는 상한(분교장 구역·연계정보에 줄이 없는 공동통학구역 등)
 
 KIND_KEYWORDS = {
     "초등통학구역": ("초등학교통학구역", "초등통학구역", "초등학교학구도", "초등학교통학"),
@@ -57,21 +59,21 @@ LINK_CSV_KEYWORDS = ("학교학구도연계", "학구도연계")
 F = {
     "zone_id": ["학구ID", "학구도ID", "학교군ID", "통학구역ID", "학구번호", "학구코드", "HAKGUDO_ID", "ZONE_ID", "ID"],
     "zone_name": ["학구명", "학교군명", "통학구역명", "학구도명", "HAKGUDO_NM", "학구", "학교군", "통학구역", "NAME"],
-    "zone_office": ["교육지원청", "교육청", "관할교육청", "교육청명", "OFFICE"],
+    "zone_office": ["교육지원청명", "교육청명", "관할교육청", "교육지원청", "교육청", "OFFICE"],
     "zone_school": ["학교ID", "학교코드", "SCHUL_ID", "SCHOOL_ID"],
     "link_zone": ["학구ID", "학구도ID", "학교군ID", "통학구역ID", "학구번호", "학구코드", "ZONE_ID"],
     "link_school": ["학교ID", "학교코드", "SCHUL_ID", "SCHOOL_ID"],
     "school_id": ["학교ID", "학교코드", "SCHUL_ID", "SCHOOL_ID", "표준학교코드"],
     "school_name": ["학교명", "학교이름", "SCHUL_NM", "SCHOOL_NAME"],
     "school_level": ["학교급", "학교급구분", "학교급코드", "학교종류", "SCHUL_CRSE"],
-    "school_founding": ["설립구분", "설립유형", "설립구분명", "설립"],
+    "school_founding": ["설립형태", "설립구분", "설립유형", "설립구분명"],
     "school_type": ["고등학교구분", "고교구분", "학교종류명", "학교분류", "학교구분"],
-    "school_branch": ["본분교", "본분교구분"],
+    "school_branch": ["본교분교구분", "본분교구분", "본분교"],
     "school_status": ["운영상태", "학교상태", "운영여부", "폐교여부", "상태"],
     "school_lat": ["위도", "LAT", "LATITUDE", "Y좌표", "Y"],
     "school_lon": ["경도", "LON", "LNG", "LONGITUDE", "X좌표", "X"],
-    "school_office": ["교육지원청", "교육청", "시도교육청", "교육청명"],
-    "school_address": ["도로명주소", "주소", "소재지", "학교주소"],
+    "school_office": ["교육지원청명", "교육청명", "교육지원청", "시도교육청명", "교육청"],
+    "school_address": ["소재지도로명주소", "도로명주소", "학교주소", "소재지지번주소", "주소"],
 }
 CLOSED_WORDS = ("폐교", "휴교", "폐지", "폐")
 
@@ -264,21 +266,7 @@ def assemble(raw: Path, args, log):
     return zone_rows, sorted(members), schools, missing
 
 
-def read_basics(cache_path: Path) -> dict[str, dict]:
-    """미리 받아 둔 학교알리미 기본정보({코드: payload}). 없으면 빈 dict."""
-    if not cache_path.exists():
-        return {}
-    db = sqlite3.connect(cache_path)
-    try:
-        rows = db.execute("SELECT school_code, payload_json FROM school_facts").fetchall()
-    except sqlite3.Error:
-        return {}
-    finally:
-        db.close()
-    return {code: json.loads(payload) for code, payload in rows if json.loads(payload).get("name")}
-
-
-def write_db(path: Path, zones, members, schools, links, meta):
+def write_db(path: Path, zones, members, schools, meta):
     db = sqlite3.connect(path)
     for statement in SCHEMA:
         db.execute(statement)
@@ -288,7 +276,6 @@ def write_db(path: Path, zones, members, schools, links, meta):
     db.executemany("INSERT INTO school VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                    [(s["id"], s["name"], s["level"], s["founding"], s["school_type"], s["branch"], s["status"], s["open"],
                      s["lat"], s["lon"], s["office"], s["address"]) for s in schools])
-    db.executemany("INSERT INTO school_link VALUES (?,?,?)", [(sid, code, how) for sid, (code, how) in links.items()])
     db.executemany("INSERT INTO meta VALUES (?,?)", [(k, str(v)) for k, v in meta.items()])
     db.commit()
     db.close()
@@ -341,42 +328,38 @@ def check_counts(out: Path, zone_count: int, school_count: int, accept: bool) ->
     return problems
 
 
+def allowed_empty_zones(elementary_zones: int, override: int | None = None) -> int:
+    """학교가 이어지지 않은 초등 통학구역을 몇 개까지 봐줄지(기본: 초등 통학구역의 0.5%)."""
+    return override if override is not None else int(elementary_zones * EMPTY_ZONE_RATE)
+
+
 def build(raw: Path, out: Path, args, log=print) -> dict:
     zone_rows, members, schools, missing = assemble(raw, args, log)
     by_id = {s["id"]: s for s in schools}
-    # 학교알리미와 잇기(미리 받은 기본정보가 있을 때만)
-    basics = read_basics(Path(args.cache))
-    links, failed, rate = {}, [], None
-    used = sorted({sid for _, sid in members if by_id[sid]["level"] in ("초", "중") and by_id[sid]["open"]})
-    if basics:
-        links, failed = link_schools([by_id[s] for s in used], basics)
-        rate = len(links) / len(used) if used else 1.0
-        log(f"  학교알리미와 이은 학교 {len(links):,}/{len(used):,} ({rate:.1%})")
-        if failed:
-            log(f"  못 이은 학교(앞 10곳): {', '.join(failed[:10])}")
-    else:
-        log("  학교알리미 기본정보를 아직 받지 않아 학교 연결은 하지 않았습니다(이 상태로도 학교 이름·구역은 보입니다). "
-            "tools\\warm_school_facts.py를 돌린 뒤 이 스크립트를 다시 실행하면 학생 수 등이 이어집니다.")
     problems = []
-    if rate is not None and rate < MIN_LINK_RATE:
-        problems.append(f"학교알리미와 이어진 비율 {rate:.1%}가 98% 미만입니다(warm_school_facts.py를 전국 대상으로 다 돌렸는지 확인).")
     elementary = [z for z in zone_rows if z["kind"] == "초등통학구역"]
     attached = {zid for zid, sid in members if by_id[sid]["level"] == "초" and by_id[sid]["open"]}
     empty = [z for z in elementary if z["id"] not in attached]
-    if len(empty) > args.max_empty_zones:
-        problems.append(f"학교가 이어지지 않은 초등 통학구역 {len(empty)}개(예: {', '.join(z['name'] for z in empty[:5])}).")
+    allowed = allowed_empty_zones(len(elementary), args.max_empty_zones)
+    if empty:
+        names = ", ".join(f"{z['name']}({z['id'].split(':', 1)[-1]})" for z in empty)
+        log(f"  학교가 이어지지 않은 초등 통학구역 {len(empty)}개(허용 {allowed}개). 그 구역의 주소는 '통학구역 미확인 + 가까운 학교'로 나갑니다: {names}")
+    if len(empty) > allowed:
+        problems.append(f"학교가 이어지지 않은 초등 통학구역 {len(empty)}개가 허용 {allowed}개(초등 통학구역의 0.5%)를 넘습니다"
+                        f"(예: {', '.join(z['name'] for z in empty[:5])}). 원본 연계정보가 일부만 들었는지 확인하세요"
+                        "(알고 받으면 --max-empty-zones).")
     problems += check_counts(out, len(zone_rows), len(schools), args.accept_count_change)
     date = args.source_date or infer_date(raw)
     meta = {"source_date": date, "built_at": datetime.now(UTC).isoformat(timespec="seconds"),
             "zones": len(zone_rows), "schools": len(schools), "zone_school_rows": len(members),
-            "link_rate": "" if rate is None else f"{rate:.4f}", "missing_kinds": ",".join(missing)}
+            "missing_kinds": ",".join(missing)}
     out.parent.mkdir(parents=True, exist_ok=True)
     handle, temp_name = tempfile.mkstemp(suffix=".sqlite3", dir=out.parent)
     os.close(handle)
     temp = Path(temp_name)
     try:
         temp.unlink()
-        write_db(temp, zone_rows, members, schools, links, meta)
+        write_db(temp, zone_rows, members, schools, meta)
         problems += check_samples(temp, Path(args.samples), log)
         if problems:
             raise BuildError("검사에서 어긋난 것이 있어 기존 파일을 바꾸지 않았습니다.\n- " + "\n- ".join(problems))
@@ -404,10 +387,10 @@ def parse_args(argv=None):
     parser.add_argument("--id-field", default=None, help="SHP의 학구 ID 열 이름")
     parser.add_argument("--name-field", default=None, help="SHP의 학구 이름 열 이름")
     parser.add_argument("--source-date", default=None, help="자료 기준일 YYYY-MM-DD(없으면 파일 이름에서 찾음)")
-    parser.add_argument("--cache", default=str(DEFAULT_CACHE), help="학교알리미 기본정보가 든 public.sqlite3")
     parser.add_argument("--samples", default=str(DEFAULT_SAMPLES))
-    parser.add_argument("--accept-count-change", action="store_true", help="구역·학교 수가 ±5% 넘게 달라져도 받아들인다")
-    parser.add_argument("--max-empty-zones", type=int, default=0, help="학교가 없는 초등 통학구역을 몇 개까지 봐줄지")
+    parser.add_argument("--accept-count-change", action="store_true", help="구역·학교 수가 ±5%% 넘게 달라져도 받아들인다")
+    parser.add_argument("--max-empty-zones", type=int, default=None,
+                        help="학교가 이어지지 않은 초등 통학구역을 몇 개까지 봐줄지(기본: 초등 통학구역의 0.5%%)")
     parser.add_argument("--map", action="append", default=[], metavar="종류=경로",
                         help="파일 이름으로 못 찾을 때 지정. 종류: 초등통학구역 중학교군 고교학교군 고교비평준화 "
                              "초중등학교위치(CSV) 학교학구도연계정보(CSV)")
