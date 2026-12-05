@@ -126,7 +126,7 @@ async def test_rare_place_is_compared_but_never_rejects():
     assert [r["name"] for r in result["results"]][:2] == ["종로구 B동", "종로구 A동"]
     assert all("본가" not in " ".join(r["misses"]) for r in result["results"])
     assert any("본가: 주 1회라 상한 없이" in a for a in result["assumptions"])
-    assert "본가 이동(주1회·참고)" in result["report_markdown"]
+    assert "본가 이동(대중교통·주1회·참고)" in result["report_markdown"]
 
 
 async def test_ambiguous_place_picks_the_candidate_near_the_other_place():

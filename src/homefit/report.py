@@ -15,7 +15,7 @@ from .school_report import basis_line, school_cell, school_points, school_sectio
 from .units import RANGE_MARK, half_up, move_word, span, time_word
 
 DISCLAIMER = ("> 동네 시세는 현재 매물이 아니라 최근 신규 계약의 분포입니다. 실제 매물은 네이버 부동산 링크에서 확인하세요. "
-              "통근은 Google 지도의 지정 도착 시각 예상시간이고, 관리비는 포함하지 않았습니다.")
+              "통근은 Google 지도의 대중교통 지정 도착 시각 예상시간이고(자동차 시간은 계산하지 않았습니다), 관리비는 포함하지 않았습니다.")
 
 
 def money(man: float | None) -> str:
@@ -373,13 +373,13 @@ def input_form(cond: dict) -> str:
 
 
 def place_header(place: dict) -> str:
-    """'남편 통근' / '학교 통학(주3회)' / '본가 이동(주1회·참고)'."""
+    """'남편 통근(대중교통)' / '학교 통학(대중교통·주3회)' / '본가 이동(대중교통·주1회·참고)'. 시간은 모두 대중교통 기준이다."""
     word = move_word(place)
     days = place.get("days_per_week")
     if not days:
-        return f"{place['label']} {word}"
+        return f"{place['label']} {word}(대중교통)"
     soft = place.get("hard_limit") is False
-    return f"{place['label']} {word}(주{days}회{'·참고' if soft else ''})"
+    return f"{place['label']} {word}(대중교통·주{days}회{'·참고' if soft else ''})"
 
 
 RETRY_LATER = "잠시 뒤 같은 입력으로 다시 실행해 주세요."

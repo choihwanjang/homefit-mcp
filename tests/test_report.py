@@ -63,7 +63,7 @@ def test_render_is_deterministic_and_has_table(monkeypatch):
     text = render(result)
     assert text == render(result)
     assert "## 추천 동네 (조건을 모두 맞춘 1곳 + 가장 가까운 1곳)" in text
-    assert ("| 순위 | 동네 | 남편 통근 | 아내 통근 | 동네 시세 (최근 3개월 신규 계약) | 생활 (대표 단지 주변) | 안 맞는 점·주의 |"
+    assert ("| 순위 | 동네 | 남편 통근(대중교통) | 아내 통근(대중교통) | 동네 시세 (최근 3개월 신규 계약) | 생활 (대표 단지 주변) | 안 맞는 점·주의 |"
             in text)
     assert "| 1 | 관악구 봉천동 | 46분 | 23분 | 전세 3억 5,000만 (3억 3,000만∼3억 8,000만 · 계약 5건, 예산 안 3건) |" in text
     assert ("봉천역 300m · 마트 1km 2곳·2km 6곳 · 소아과 1km 안 없음·가장 가까운 1.2km·2km 9곳(일요일 진료 확인 2곳)"
