@@ -22,6 +22,26 @@ class MapError(Exception):
         return {"code": self.code, "message": self.message, **self.details}
 
 
+LONG_TOKEN = re.compile(r"[A-Za-z0-9_\-]{24,}")
+
+
+def rejection_reason(service: str, response: httpx.Response, secret: str = "") -> str:
+    """키를 거부한 서비스가 JSON으로 밝힌 사유(예: 카카오의 'ip mismatched! callerIp=…', 'App disabled …').
+    배포 서버 로그를 볼 수 없을 때 원인을 가리려고 남긴다. 형식 없는 본문은 담지 않고, 키와 키처럼 보이는
+    긴 글자열은 지우고 160자로 자른다."""
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+    reason = ""
+    if isinstance(body, dict):
+        reason = f"{body.get('errorType') or body.get('code') or ''} {body.get('message') or body.get('msg') or ''}"
+        if secret:
+            reason = reason.replace(secret, "[가림]")
+        reason = LONG_TOKEN.sub("[가림]", reason.strip())[:160]
+    return f"{service} HTTP {response.status_code}" + (f" {reason}" if reason else "")
+
+
 class KakaoMaps:
     """One request-scoped client; no persistent storage of queried locations."""
 
@@ -66,7 +86,9 @@ class KakaoMaps:
                 raise MapError("MAP_UNAVAILABLE", "지도 API 연결 시간이 초과되었거나 연결할 수 없습니다.") from None
             status = response.status_code
             if status in (401, 403):
-                raise MapError("MAP_AUTH_ERROR", "카카오 REST API 키와 카카오맵 사용 설정·접근 권한을 확인하세요.", fatal=True)
+                raise MapError("MAP_AUTH_ERROR", "카카오 REST API 키와 카카오맵 사용 설정·접근 권한을 확인하세요.", fatal=True,
+                               details={"diagnostic": rejection_reason(
+                                   "kakao", response, self.client.headers.get("Authorization", "").removeprefix("KakaoAK "))})
             if status == 429:
                 raise MapError("MAP_QUOTA_EXCEEDED", "카카오 API 호출 한도에 도달했습니다. 자동 반복 호출을 중단합니다.", fatal=True)
             if status >= 500 and not attempt:

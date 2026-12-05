@@ -106,3 +106,17 @@ async def test_facility_search_discloses_distance_and_filters_outside_radius():
     assert len(result["places"]) == 1
     assert result["places"][0]["distance_basis"] == "직선거리"
     assert result["places"][0]["distance_m"] > 0
+
+
+async def test_auth_rejection_keeps_kakao_reason_without_the_key():
+    body = {"errorType": "AccessDeniedError", "message": "ip mismatched! callerIp=203.0.113.7 key=private-secret"}
+    async with KakaoMaps("private-secret", transport=httpx.MockTransport(
+        lambda _: httpx.Response(401, json=body)
+    )) as maps:
+        with pytest.raises(MapError) as error:
+            await maps.search("강남역")
+    detail = error.value.as_dict()
+    assert detail["diagnostic"].startswith("kakao HTTP 401 AccessDeniedError ip mismatched! callerIp=203.0.113.7")
+    assert "private-secret" not in json.dumps(detail)
+    from homefit.report import render_error
+    assert "진단 코드: kakao HTTP 401" in render_error(detail)

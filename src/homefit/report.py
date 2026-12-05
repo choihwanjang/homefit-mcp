@@ -397,7 +397,8 @@ def error_text(error: dict) -> tuple[str, str]:
         return ("조회가 오래 걸려 제한 시간 안에 끝내지 못했어요.",
                 "그동안 받은 자료는 저장해 두었어요. 잠시 뒤 같은 입력으로 다시 실행하면 더 빨리 끝나요.")
     if code.startswith("MISSING_") or code == "MAP_AUTH_ERROR":
-        return ("서버 설정에 문제가 있어 조회하지 못했어요.",
+        diagnostic = f" (진단 코드: {error['diagnostic']})" if error.get("diagnostic") else ""
+        return (f"서버 설정에 문제가 있어 조회하지 못했어요.{diagnostic}",
                 "다시 실행해도 같으면 서비스 운영자에게 알려 주세요.")
     if code.startswith("PUBLIC_") or code == "INVALID_PUBLIC_RESPONSE":
         return "실거래 자료를 주는 공공데이터 서비스가 지금 제대로 응답하지 않아요.", RETRY_LATER
