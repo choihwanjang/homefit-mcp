@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "homefit-mcp"
-version = "0.5.3"
+version = "0.5.4"
 description = "Home search verification with public rental contracts, Kakao Local and Google Routes"
 requires-python = ">=3.11"
 dependencies = ["mcp==2.3.0", "httpx>=0.28,<0.29", "python-dotenv>=1.1,<2", "uvicorn>=0.35,<1", "defusedxml==0.7.1"]

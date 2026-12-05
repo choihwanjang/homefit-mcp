@@ -229,6 +229,8 @@ async def test_crash_and_timeout_become_reports_not_exceptions(engine, monkeypat
     crashed = await server.search_homes(REQUEST)
     assert (crashed["status"], crashed["error_code"]) == ("error", "INTERNAL_ERROR")
     assert "boom" not in crashed["report_markdown"]
+    assert "진단 코드: RuntimeError @ " in crashed["report_markdown"]   # 호스팅 로그를 못 볼 때 원인 위치를 알려 준다
+    assert server.get_server_info()["last_crash"]["type"] == "RuntimeError"
 
     async def slow(conditions, maps, routes, public):
         await asyncio.sleep(5)

@@ -1,15 +1,44 @@
 """Bounded SQLite cache for public government responses only; never stores API keys."""
 import hashlib
 import json
+import logging
 import sqlite3
+import tempfile
 import time
 from pathlib import Path
+
+log = logging.getLogger("homefit.cache")
+
+# 캐시 파일을 둘 곳에 쓸 수 없을 때(읽기 전용 파일 시스템, 다른 사용자 번호로 도는 컨테이너) 검색이 멈추지 않게
+# 임시 폴더 → 메모리 순으로 물러난다. 메모리 DB는 연결이 하나라도 열려 있어야 유지되므로 하나를 잡아 둔다.
+MEMORY_URI = "file:homefit_public_cache?mode=memory&cache=shared"
+_MEMORY_KEEPALIVE: sqlite3.Connection | None = None
+_WARNED: set[str] = set()
+STORAGE = {"mode": "unset", "path": ""}   # get_server_info가 어디에 캐시하는지 보여 준다
 
 
 class PublicCache:
     def __init__(self, path: Path):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        self.path = path
+        global _MEMORY_KEEPALIVE
+        self.uri = False
+        for candidate in (path, Path(tempfile.gettempdir()) / "homefit" / path.name):
+            try:
+                candidate.parent.mkdir(parents=True, exist_ok=True)
+                self.path = candidate
+                self._prepare()
+                STORAGE.update(mode="file" if candidate == path else "temp", path=str(candidate))
+                return
+            except (OSError, sqlite3.Error) as error:
+                if str(candidate) not in _WARNED:
+                    log.warning("캐시 파일 %s를 쓸 수 없어 다음 위치로 넘어갑니다: %s", candidate, type(error).__name__)
+                    _WARNED.add(str(candidate))
+        self.path, self.uri = MEMORY_URI, True
+        if _MEMORY_KEEPALIVE is None:
+            _MEMORY_KEEPALIVE = self.connect()
+        self._prepare()
+        STORAGE.update(mode="memory", path="")
+
+    def _prepare(self):
         with self.connect() as db:
             db.execute("CREATE TABLE IF NOT EXISTS responses (key TEXT PRIMARY KEY, expires REAL, payload TEXT)")
             db.execute("DELETE FROM responses WHERE expires < ?", (time.time(),))
@@ -29,7 +58,7 @@ class PublicCache:
                        " source TEXT, fetched_at REAL, PRIMARY KEY (region, level))")
 
     def connect(self):
-        return sqlite3.connect(self.path, timeout=10)
+        return sqlite3.connect(self.path, timeout=10, uri=self.uri, check_same_thread=False)
 
     @staticmethod
     def key(namespace, params):

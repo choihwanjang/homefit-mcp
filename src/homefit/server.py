@@ -9,6 +9,8 @@ import json
 import logging
 import os
 import re
+import time
+import traceback
 from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Annotated, Any
@@ -16,13 +18,13 @@ from typing import Annotated, Any
 import uvicorn
 from dotenv import load_dotenv
 from mcp.server import MCPServer
-from mcp.types import ToolAnnotations
 from mcp.server.mcpserver.tools.base import Tool
 from mcp.server.transport_security import TransportSecuritySettings
-from mcp.types import CallToolResult, TextContent
+from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from pydantic import Field, ValidationError
 from starlette.responses import JSONResponse
 
+from . import cache as cache_module
 from .cache import MemoryCache, PublicCache
 from .conditions import HomeConditions, explain_errors, is_blank, usable_places
 from .google_routes import GoogleRoutes
@@ -41,7 +43,7 @@ for logger_name in ("httpx", "httpcore", "httpx2", "httpcore2"):
     logging.getLogger(logger_name).setLevel(logging.WARNING)
 log = logging.getLogger("homefit")
 
-VERSION = "0.5.3"
+VERSION = "0.5.4"
 INSTRUCTIONS = (
     "출퇴근·통학 조건과 전월세 예산으로 살 만한 동네(법정동)를 추천하는 서버입니다. "
     "국토교통부 최근 3개월 신규 전월세 계약, 도착 시각 기준 대중교통 시간, 생활·교육 인프라를 묶어 동네 순위와 보고서(report_markdown)를 만듭니다. "
@@ -101,6 +103,7 @@ def get_server_info() -> dict[str, Any]:
             "search_tools": ["search_homes", "search_homes_text", "search_homes_report"],
             "rules_version": RULES_VERSION, "pipe_limit": PIPE_LIMIT, "plain_response": PLAIN_RESPONSE,
             "memory_cache": {"results": len(RESULT_CACHE), "routes": len(ROUTE_CACHE), "kakao": len(KAKAO_CACHE)},
+            "public_cache": dict(cache_module.STORAGE), "last_crash": dict(LAST_CRASH) or None,
             "providers": ["Kakao Local", "Google Routes", "국토교통부", "국립중앙의료원", "소상공인시장진흥공단",
                           *(["한국교육시설안전원 학구도", "학교알리미"] if get_zone_db() is not None else [])]}
 
@@ -183,10 +186,26 @@ async def _run_search(conditions: HomeConditions) -> dict[str, Any]:
         log.warning("search timed out after %ss", TOOL_TIMEOUT)
         return {"status": "error", "results": [], "error": {
             "code": "TOOL_TIMEOUT", "message": f"{TOOL_TIMEOUT:.0f}초 안에 조회를 완료하지 못했습니다."}}
-    except Exception:  # 예상하지 못한 오류도 영어 오류 글이 아니라 보고서로 돌려준다
+    except Exception as error:  # 예상하지 못한 오류도 영어 오류 글이 아니라 보고서로 돌려준다
         log.exception("search crashed")
+        detail = crash_detail(error)
+        LAST_CRASH.clear()
+        LAST_CRASH.update(detail, at=time.strftime("%Y-%m-%d %H:%M:%S"))
         return {"status": "error", "results": [], "error": {
-            "code": "INTERNAL_ERROR", "message": "서버에서 예상하지 못한 문제가 생겼습니다."}}
+            "code": "INTERNAL_ERROR", "message": "서버에서 예상하지 못한 문제가 생겼습니다.",
+            "diagnostic": f"{detail['type']} @ {detail['where']}"}}
+
+
+LAST_CRASH: dict[str, str] = {}
+
+
+def crash_detail(error: BaseException) -> dict[str, str]:
+    """오류 종류와 이 패키지 안에서 마지막으로 거친 줄(파일:줄 함수). 오류 글·인자는 담지 않는다(키가 섞일 수 있어서)."""
+    where = "?"
+    for frame in traceback.extract_tb(error.__traceback__):
+        if "homefit" in frame.filename:
+            where = f"{Path(frame.filename).name}:{frame.lineno} {frame.name}"
+    return {"type": type(error).__name__, "where": where}
 
 
 # ---------------------------------------------------------------------------

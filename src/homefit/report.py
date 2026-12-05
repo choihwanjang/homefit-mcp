@@ -406,7 +406,8 @@ def error_text(error: dict) -> tuple[str, str]:
     if code.startswith("MAP_") or code in ("CALL_BUDGET_EXCEEDED", "INVALID_MAP_RESPONSE"):
         return "주소와 주변 시설을 찾는 지도 서비스가 지금 제대로 응답하지 않아요.", RETRY_LATER
     if code == "INTERNAL_ERROR":
-        return "서버에서 예상하지 못한 문제가 생겼어요.", RETRY_LATER
+        diagnostic = f" (진단 코드: {error['diagnostic']})" if error.get("diagnostic") else ""
+        return f"서버에서 예상하지 못한 문제가 생겼어요.{diagnostic}", RETRY_LATER
     return message, RETRY_LATER
 
 

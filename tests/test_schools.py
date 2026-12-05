@@ -635,7 +635,7 @@ def test_server_info_reports_school_state(tmp_path, monkeypatch):
     schools.reset_for_tests()
     monkeypatch.delenv("SCHOOLINFO_API_KEY", raising=False)
     info = server.get_server_info()
-    assert info["version"] == "0.5.3" and info["keys_configured"]["schoolinfo"] is False
+    assert info["version"] == "0.5.4" and info["keys_configured"]["schoolinfo"] is False
     assert info["school_zones"]["loaded"] is False
     standard_db(tmp_path, monkeypatch)
     monkeypatch.setenv("SCHOOLINFO_API_KEY", "x")
