@@ -17,6 +17,9 @@ DEFAULT_AREA = {"1인": [15, 40], "신혼": [54, 64], "가족": [79, 89]}
 HouseType = Literal["아파트", "오피스텔", "연립다세대", "단독다가구"]
 HOUSE_TYPES = ("아파트", "오피스텔", "연립다세대", "단독다가구")
 ROOM_TYPES = ["오피스텔", "연립다세대", "단독다가구"]  # 원룸·투룸이라고만 하면 이 셋을 본다
+# 신혼·가족이 유형을 말하지 않았을 때. 아파트만 보면 월세·낮은 보증금 예산에서 외곽 동네만 남아(판교역 40분, 월세 3,000/100 →
+# 1위 30분대 광주시) 빌라·오피스텔도 넣는다. 단독다가구는 면적 자료가 없어 신혼·가족 예산 판단에 쓸 수 없으므로 뺀다.
+FAMILY_TYPES = ["아파트", "오피스텔", "연립다세대"]
 
 SOFT_DAYS = 2  # 주 2회 이하로 가는 곳은 상한을 따로 주지 않으면 탈락시키지 않고 시간만 비교한다.
 MAX_PLACES = 3
@@ -379,17 +382,20 @@ def clean_conditions(data: dict, notes: list[str]) -> dict:
         else:
             del data["top_k"]
     if "school_focus" in data:
-        given = data["school_focus"]
-        text = str(given).strip().lower()
-        if isinstance(given, bool):
-            pass
-        elif text in ("true", "yes", "y", "1", "예", "네", "맞음", "중요"):
-            data["school_focus"] = True
-        elif text in ("false", "no", "n", "0", "아니오", "아니요", "no_answer", "") or given is None:
-            data["school_focus"] = None
-        else:
-            data["school_focus"] = None   # 읽을 수 없으면 말하지 않은 것으로 본다(진로 줄은 내지 않는 쪽이 안전하다)
+        data["school_focus"] = read_flag(data["school_focus"])   # 읽을 수 없으면 말하지 않은 것으로 본다(순서를 바꾸지 않고 학원 수 구간을 쓰지 않는 쪽이 안전하다)
+    if "deposit_strict" in data:
+        data["deposit_strict"] = read_flag(data["deposit_strict"])   # 읽을 수 없으면 말하지 않은 것으로 본다(환산해서 본다)
     return data
+
+
+def read_flag(given) -> bool | None:
+    """true로 읽히는 값만 True. 거짓이거나 읽을 수 없으면 '말하지 않음'(None)이다."""
+    text = str(given).strip().lower()
+    if isinstance(given, bool):
+        return given
+    if text in ("true", "yes", "y", "1", "예", "네", "맞음", "중요", "엄격"):
+        return True
+    return None
 
 
 def pyeong_to_m2(pyeong) -> float:
@@ -486,7 +492,7 @@ class HomeConditions(StrictModel):
     house_types: list[HouseType] | None = Field(
         default=None, min_length=1, max_length=4,
         description="주택 유형. 빌라 = 연립다세대, 단독주택·다가구 = 단독다가구, 원룸·투룸 = 오피스텔+연립다세대+단독다가구. "
-                    "비어 있으면 1인은 오피스텔·연립다세대·단독다가구, 그 외는 아파트")
+                    "비어 있으면 1인은 오피스텔·연립다세대·단독다가구, 그 외는 아파트·오피스텔·연립다세대")
     priority: str = Field(default="both",
         description="통근 기준. both = 모두 상한 안(기본), fair = 서로 비슷하게, "
                     "favor:<label> = 그 호칭의 곳을 가깝게(예: favor:아내. workplaces의 label과 같은 글자)")
@@ -501,7 +507,10 @@ class HomeConditions(StrictModel):
         description="찾을 지역 목록(선택, 예: [\"서울 성동구\"]). 비어 있으면 자주 가는 곳 주변에서 찾음")
     top_k: int = Field(default=5, ge=1, le=8, description="보여 줄 동네 수(1 이상 8 이하, 기본 5)")
     school_focus: bool | None = Field(default=None,
-        description="학군·교육 중시 여부(선택). true면 보고서에 중학교 졸업생 진학 현황 줄이 추가됨. 동네 순위에는 영향 없음")
+        description="학군·교육 중시 여부(선택). true면 조건에 맞는 동네 안의 순서에 반경 1km 입시·교과학원 수 구간이 반영되고 요약에 그 수가 표시됨")
+    deposit_strict: bool | None = Field(default=None,
+        description="월세 보증금 상한을 엄격히 볼지 여부(선택). true면 보증금이 상한 이하인 계약만 예산 안으로 셈. "
+                    "비어 있으면 상한을 넘는 만큼을 연 5%로 월세에 더해 비교하고 상한의 2배까지 봄")
     _notes: list[str] = PrivateAttr(default_factory=list)
 
     @model_validator(mode="wrap")
@@ -618,7 +627,7 @@ class HomeConditions(StrictModel):
         house_types = self.house_types
         if house_types is None:
             # 1인 원룸 계약은 다가구가 가장 많다(2026.09~11 광진구 월세 신규: 다가구 1,702·빌라 566·오피스텔 325건).
-            house_types = list(ROOM_TYPES) if household == "1인" else ["아파트"]
+            house_types = list(ROOM_TYPES) if household == "1인" else list(FAMILY_TYPES)
             assumptions.append(f"주택 유형은 {'·'.join(house_types)}로 찾았습니다.")
         if "단독다가구" in house_types:
             if household == "1인":
@@ -637,6 +646,8 @@ class HomeConditions(StrictModel):
             assumptions.append("월세 상한을 적지 않아 보증금으로만 걸렀습니다.")
         elif self.deal == "월세" and deposit is None:
             assumptions.append("보증금 상한을 적지 않아 월세로만 걸렀습니다.")
+        if self.deal == "월세" and deposit is not None and self.deposit_strict:
+            assumptions.append("보증금이 상한 이하인 계약만 예산 안으로 봤어요.")
         places = []
         for workplace in self.workplaces:
             assumptions += [f"{workplace.label}: {note}" for note in workplace._notes]
@@ -692,7 +703,8 @@ FIELD_NAMES = {"workplaces": "자주 가는 곳", "query": "장소 이름", "lab
                "deposit_max_man": "보증금(예산)", "rent_max_man": "월세", "assets_man": "모아 둔 돈", "area_m2": "크기",
                "house_types": "주택 유형", "priority": "통근 기준", "family": "아이 정보", "stage": "아이 시기",
                "kids": "자녀", "household": "가구", "arrival_date": "기준 날짜", "leave_time": "끝나는 시각", "region_queries": "찾을 지역",
-               "top_k": "보여 줄 동네 수", "school_focus": "학교가 중요한지"}
+               "top_k": "보여 줄 동네 수", "school_focus": "학교가 중요한지",
+               "deposit_strict": "보증금 상한 엄격히"}
 
 
 def field_name(loc: tuple) -> str:

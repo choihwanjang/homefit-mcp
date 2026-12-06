@@ -16,7 +16,6 @@ TABLE_PATH = Path(__file__).parent / "data" / "sigungu.json"
 _TABLE: list[dict] | None = None
 
 FIRST_RING = 10          # 1차로 볼 시군구 수
-FIRST_BY_TIME = 6        # 그중 어림 시간이 짧은 순으로 고르는 수
 SECOND_RING = 8          # 2차 확대로 더 볼 시군구 수
 BUDGET_MARGIN = 1.1      # 색인상 싼 쪽 1/4이 예산×1.1 이하면 '살 만한' 시군구로 본다
 DEFAULT_LIMIT_MIN = 60   # 상한 있는 곳이 하나도 없으면 이 값을 상한으로 가정한다
@@ -122,7 +121,9 @@ def budget_limit(conditions):
 
 
 def order_candidates(candidates: list[dict], conditions, places, public):
-    """(1차로 고른 시군구, 남은 후보를 2차 확대 순서로, 색인 사용 여부)."""
+    """(1차로 고른 시군구, 남은 후보를 2차 확대 순서로, 색인 사용 여부).
+    1차는 늘 어림 통근 시간이 짧은 순 FIRST_RING곳이다. 시세 색인(디스크 캐시)은 검색이 지나간 지역만 채워져 서버마다 다르므로
+    1차 선택에는 쓰지 않고, 2차 확대 후보의 순서에만 쓴다. 같은 조건이면 색인이 비었든 찼든 1차는 같다."""
     limits = {w.label: limit for w, _, limit in places}
     scored = sorted(candidates, key=lambda r: (main_est(region_est(r, places), conditions, limits), r["code"]))
     status = {r["code"]: "unknown" for r in scored}
@@ -131,15 +132,7 @@ def order_candidates(candidates: list[dict], conditions, places, public):
         status = public.region_status([r["code"] for r in scored], conditions.house_types, conditions.deal,
                                       conditions.area_m2, budget, column)
     index_used = any(value != "unknown" for value in status.values())
-    chosen = scored[:FIRST_BY_TIME]
-    taken = {r["code"] for r in chosen}
-    affordable = [r for r in scored if status[r["code"]] == "ok" and r["code"] not in taken]
-    chosen += affordable[:FIRST_RING - FIRST_BY_TIME]
-    taken |= {r["code"] for r in chosen}
-    # 색인이 없거나 모자라면 어림 시간 순으로 채운다. 예산 초과로 확인된 곳은 맨 뒤로 미룬다.
-    rest = sorted((r for r in scored if r["code"] not in taken),
-                  key=lambda r: (status[r["code"]] == "over", scored.index(r)))
-    chosen += rest[:max(0, FIRST_RING - len(chosen))]
+    chosen = scored[:FIRST_RING]
     taken = {r["code"] for r in chosen}
     rank = {"ok": 0, "unknown": 1, "over": 2}
     reserve = sorted((r for r in scored if r["code"] not in taken),

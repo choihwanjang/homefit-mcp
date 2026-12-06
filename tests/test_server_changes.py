@@ -13,7 +13,16 @@ from homefit.home_search import resolve_places, search, simpler_names
 from homefit.kakao import KakaoMaps, MapError
 from homefit.models import ResolvedLocation
 from homefit.public_data import PublicData
-from homefit.report import check_points, life_text, render
+from homefit.report import (
+    DEAL_ENDED_NOTE,
+    JEONSE_GUARD,
+    SAFETY_NOTE,
+    check_points,
+    life_text,
+    render,
+)
+
+FIXED_POINTS = {DEAL_ENDED_NOTE, JEONSE_GUARD, SAFETY_NOTE}
 
 NOW = datetime(2026, 12, 4, 22, tzinfo=KST)
 
@@ -71,6 +80,10 @@ class FakePublic:
         self.active -= 1
         rows = self.rows if self.rows is not None else [rent_row(f"{kind}-{code}", n) for n in range(3)]
         return {"items": rows if month == "202611" else [], "complete": True, "retrieved_at": NOW.isoformat()}
+
+    async def academy_count(self, longitude, latitude):
+        self.academy_calls = getattr(self, "academy_calls", []) + [(longitude, latitude)]
+        return {"count": 120, "complete": True, "retrieved_at": NOW.isoformat()}
 
     async def stores(self, *args):
         return {"items": self.store_rows, "complete": True, "retrieved_at": NOW.isoformat()}
@@ -309,13 +322,13 @@ def numbers(text):
     # 신혼·예비부부: 두 직장, 전세
     ("신혼", {"workplaces": [{"query": "판교역", "label": "남편", "max_min": 50},
                              {"query": "여의도역", "label": "아내", "max_min": 50}],
-              "deal": "전세", "deposit_max_man": 40000, "household": "신혼"},
+              "deal": "전세", "deposit_max_man": 40000, "household": "신혼", "house_types": ["아파트"]},
      ["2km 안에 소아과가 없어요.", "최근 3개월 신규 계약이 3건뿐이라"]),
     # 자녀 있는 가족: 부모 직장 2곳 + 주 1회 본가
     ("가족", {"workplaces": [{"query": "광화문역", "label": "아빠", "max_min": 50},
                              {"query": "강남역", "label": "엄마", "days_per_week": 3},
                              {"query": "수원역", "label": "본가", "kind": "기타", "days_per_week": 1}],
-              "deal": "전세", "deposit_max_man": 60000, "household": "가족", "family": {"stage": "초등"}},
+              "deal": "전세", "deposit_max_man": 60000, "household": "가족", "family": {"stage": "초등"}, "house_types": ["아파트"]},
      ["주변 소아과 가운데 일요일 진료를 확인한 곳이 없어요.", "최근 3개월 신규 계약이 3건뿐이라"]),
 ])
 async def test_each_group_gets_two_check_points_built_only_from_result_values(household, request_extra, expected):
@@ -331,16 +344,25 @@ async def test_each_group_gets_two_check_points_built_only_from_result_values(ho
     conditions = HomeConditions.model_validate({**request_extra, "region_queries": EIGHT_REGIONS[:1]})
     result = await search(conditions, FakeMaps(facilities), FakeRoutes(), FakePublic(rows), now=NOW)
     text = result["report_markdown"]
-    section = text.split("## 동네 둘러볼 때 확인할 점\n")[1].split("\n\n")[0]
-    lines = section.splitlines()
-    assert [line for line in lines if line.startswith("- ")] == [f"- {r['name']}" for r in result["results"]]
-    assert len([line for line in lines if line.startswith("  - ")]) <= 3 * len(result["results"])
+    detail = text.split("## 동네별 자세히\n")[1].split("\n## ")[0]
+    points, in_points = [], False
+    for line in detail.splitlines():
+        if line == "- 확인할 점":
+            in_points = True
+        elif in_points and line.startswith("  - "):
+            if line[4:] not in FIXED_POINTS:   # 개수 제한과 따로 붙는 고정 문장은 센 값에서 뺀다
+                points.append(line[4:])
+        else:
+            in_points = False
+    assert len([line for line in detail.splitlines() if line == "- 확인할 점"]) <= len(result["results"])
+    assert len(points) <= 3 * len(result["results"])
+    section = "\n".join(points)
     for phrase in expected:
         assert phrase in section, section
     # 확인할 점에 나온 숫자는 모두 보고서의 다른 곳(표·가정·양식)에 이미 있는 값이다
-    elsewhere = text.replace(section, "")
+    elsewhere = "\n".join(line for line in text.splitlines() if not (line.startswith("  - ") and line[4:] in points))
     assert numbers(section) <= numbers(elsewhere) | {"3", "2", "1", "1.5"}, numbers(section) - numbers(elsewhere)
-    assert text.index("## 동네별 시세 예시와 매물 확인") < text.index("## 동네 둘러볼 때 확인할 점") < text.index("## 데이터 기준")
+    assert text.index("## 동네별 자세히") < text.index("## 가정한 것") < text.index("## 데이터 기준")
 
 
 # ---- S10 -----------------------------------------------------------------
@@ -491,14 +513,6 @@ async def test_shortened_and_ambiguous_place_is_explained_in_one_line():
     assert notes == ["'강남 교보타워 15층 근처'를 찾지 못해 '강남 교보타워'로 찾았고, 여러 곳이 있어 "  # noqa: ISC004
                      "교보타워(서울 서초구 강남대로 465)로 봤어요. 다른 곳이면 캠퍼스·지점 이름이나 주소를 적어 주세요."]
 
-
-def test_closed_schools_are_not_offered_as_the_nearest_school():
-    from homefit.life import nearest_school
-    schools = {"schools_1km": {"places": [{"name": "서울보광초등학교 (휴교)", "straight_distance_m": 300},
-                                          {"name": "서울한남초등학교", "straight_distance_m": 800}]}}
-    assert nearest_school(schools, "초등학교")["name"] == "서울한남초등학교"
-    only_closed = {"schools_1km": {"places": [{"name": "가나초등학교(폐교)", "straight_distance_m": 300}]}}
-    assert nearest_school(only_closed, "초등학교")["status"] == "unverified"
 
 
 def test_check_points_do_not_repeat_the_same_sentence_for_every_dong():

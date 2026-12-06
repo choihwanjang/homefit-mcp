@@ -100,12 +100,13 @@ def test_tools_over_http_never_answer_with_an_english_validation_error(searches)
         lenient = rpc(client, "search_homes", {"conditions": {
             "workplaces": [{"query": "강남역", "label": None, "arrive_by": "9:00"}], "household": "신혼부부",
             "priority": "", "wishes": "조용한 동네"}})
-        assert not lenient.get("isError") and lenient["structuredContent"]["status"] == "ok"
+        assert not lenient.get("isError") and "structuredContent" not in lenient
+        assert "(HomeFit 결과 끝 · 상태 ok" in lenient["content"][0]["text"]
         assert searches[-1].household == "신혼" and searches[-1].workplaces[0].arrive_by == "09:00"
         for arguments in ({"conditions": {"workplaces": [{"query": "강"}]}}, {}, {"conditions": 3}):
             bad = rpc(client, "search_homes", arguments)
             assert not bad.get("isError"), bad
-            assert bad["structuredContent"]["status"] in ("error", "declined")
+            assert "structuredContent" not in bad and ("상태 error" in bad["content"][0]["text"] or "상태 declined" in bad["content"][0]["text"])
             assert "validation error" not in json.dumps(bad, ensure_ascii=False)
     assert len(searches) == 3
 
@@ -204,7 +205,7 @@ async def test_same_conditions_reach_the_external_apis_only_once(engine):
     assert first["report_markdown"] == second["report_markdown"]
     other = await server.run_search(HomeConditions.model_validate({**REQUEST, "deposit_max_man": 45000}))
     assert engine["calls"] == 2 and other["cached"] is False
-    assert (await server.search_homes(REQUEST))["cached"] is True  # 도구로 불러도 같은 캐시를 쓴다
+    assert (await server.answer(REQUEST))["cached"] is True  # 도구로 불러도 같은 캐시를 쓴다
 
 
 async def test_identical_requests_at_the_same_moment_share_one_search(engine):
@@ -226,7 +227,7 @@ async def test_errors_are_not_cached_and_partial_results_only_briefly(engine, mo
 
 async def test_crash_and_timeout_become_reports_not_exceptions(engine, monkeypatch):
     engine["result"] = RuntimeError("boom")
-    crashed = await server.search_homes(REQUEST)
+    crashed = await server.answer(REQUEST)
     assert (crashed["status"], crashed["error_code"]) == ("error", "INTERNAL_ERROR")
     assert "boom" not in crashed["report_markdown"]
     assert "진단 코드: RuntimeError @ " in crashed["report_markdown"]   # 호스팅 로그를 못 볼 때 원인 위치를 알려 준다
@@ -236,7 +237,7 @@ async def test_crash_and_timeout_become_reports_not_exceptions(engine, monkeypat
         await asyncio.sleep(5)
     monkeypatch.setattr(server, "search", slow)
     monkeypatch.setattr(server, "TOOL_TIMEOUT", 0.05)
-    timed_out = await server.search_homes({**REQUEST, "top_k": 3})
+    timed_out = await server.answer({**REQUEST, "top_k": 3})
     assert timed_out["error_code"] == "TOOL_TIMEOUT"
     assert "다시 실행하면 더 빨리 끝나요" in timed_out["report_markdown"]
     assert "region_queries" not in timed_out["report_markdown"]

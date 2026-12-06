@@ -25,6 +25,7 @@ from pydantic import Field, ValidationError
 from starlette.responses import JSONResponse
 
 from . import cache as cache_module
+from .brief import pick_item, render_detail, unknown_focus_text
 from .cache import MemoryCache, PublicCache
 from .conditions import HomeConditions, explain_errors, is_blank, usable_places
 from .google_routes import GoogleRoutes
@@ -43,7 +44,7 @@ for logger_name in ("httpx", "httpcore", "httpx2", "httpcore2"):
     logging.getLogger(logger_name).setLevel(logging.WARNING)
 log = logging.getLogger("homefit")
 
-VERSION = "0.5.5"
+VERSION = "0.7.0"
 INSTRUCTIONS = (
     "출퇴근·통학 조건과 전월세 예산으로 살 만한 동네(법정동)를 추천하는 서버입니다. "
     "국토교통부 최근 3개월 신규 전월세 계약, 도착 시각 기준 대중교통 시간, 생활·교육 인프라를 묶어 동네 순위와 보고서(report_markdown)를 만듭니다. "
@@ -56,7 +57,8 @@ INSTRUCTIONS = (
 #   HOMEFIT_PIPE_MODE: items = (다) 한 번의 호출에 content 항목 여러 개 / parts = (라) part/of로 여러 번 호출
 PIPE_LIMIT = int(os.getenv("HOMEFIT_PIPE_LIMIT", "0") or 0)
 PIPE_MODE = os.getenv("HOMEFIT_PIPE_MODE", "items").strip() or "items"
-# 1안이 긴 보고서를 잘린 채 받는 것으로 확인되면 켠다: 보고서를 content 한 곳에만 싣고 상태 값은 끝의 한 줄로 둔다.
+# search_homes_text·check_place를 긴 보고서가 잘리는 연결에서 쓸 때 켠다: 보고서를 content 한 곳에만 싣고 상태는 끝의 보이는 한 줄로 둔다.
+# search_homes는 이 값과 상관없이 늘 글 하나(요약)와 끝 줄만 돌려준다.
 PLAIN_RESPONSE = os.getenv("HOMEFIT_PLAIN_RESPONSE", "").strip() == "1"
 TOOL_TIMEOUT = float(os.getenv("HOMEFIT_TOOL_TIMEOUT", "90"))
 tool_slots = asyncio.Semaphore(2)
@@ -68,6 +70,11 @@ RESULT_CACHE = MemoryCache(64, CACHE_SECONDS)
 ROUTE_CACHE = MemoryCache(20000, float(os.getenv("HOMEFIT_ROUTE_CACHE_SECONDS", str(6 * 3600))))
 KAKAO_CACHE = MemoryCache(8000, float(os.getenv("HOMEFIT_KAKAO_CACHE_SECONDS", str(6 * 3600))))
 IN_FLIGHT: dict[str, asyncio.Task] = {}
+# 결과를 디스크(공공데이터 캐시와 같은 SQLite 파일)에도 둘지. 결과에 사용자가 적은 장소 이름이 들어 있어 기본은 끈다(메모리에만 둔다).
+# 켜면 서버가 다시 떠도 '동네 자세히'와 다시 찾기가 전체 검색을 다시 하지 않는다(외부 호출 0).
+RESULT_DISK_CACHE = os.getenv("HOMEFIT_RESULT_DISK_CACHE", "").strip() == "1"
+RESULT_NAMESPACE = "search_result"
+LAST_STAGE_MS: dict[str, Any] = {}   # 마지막 검색의 단계별 시간(ms). get_server_info에만 보인다
 
 DECLINE_TEXT = {
     "매매": "실제 매물을 확인할 수 없어 매매 추천은 하지 않아요. 전세나 월세 예산으로 다시 실행해 주세요.",
@@ -104,6 +111,7 @@ def get_server_info() -> dict[str, Any]:
             "rules_version": RULES_VERSION, "pipe_limit": PIPE_LIMIT, "plain_response": PLAIN_RESPONSE,
             "memory_cache": {"results": len(RESULT_CACHE), "routes": len(ROUTE_CACHE), "kakao": len(KAKAO_CACHE)},
             "public_cache": dict(cache_module.STORAGE), "last_crash": dict(LAST_CRASH) or None,
+            "last_search_ms": dict(LAST_STAGE_MS) or None, "result_disk_cache": RESULT_DISK_CACHE,
             "providers": ["Kakao Local", "Google Routes", "국토교통부", "국립중앙의료원", "소상공인시장진흥공단",
                           *(["한국교육시설안전원 학구도", "학교알리미"] if get_zone_db() is not None else [])]}
 
@@ -118,9 +126,35 @@ def cache_key(conditions: HomeConditions) -> str:
                       ensure_ascii=False, sort_keys=True)
 
 
+def disk_cache() -> PublicCache:
+    return PublicCache(Path(os.getenv("HOMEFIT_CACHE_PATH", str(PROJECT_DIR / ".cache" / "public.sqlite3"))))
+
+
+def disk_result_get(key: str) -> dict[str, Any] | None:
+    if not RESULT_DISK_CACHE:
+        return None
+    try:
+        return disk_cache().get(RESULT_NAMESPACE, {"key": key})
+    except Exception:  # noqa: BLE001  디스크 캐시는 보조라 실패해도 검색을 막지 않는다
+        return None
+
+
+def disk_result_put(key: str, result: dict[str, Any], ttl: float) -> None:
+    if not RESULT_DISK_CACHE:
+        return
+    try:
+        disk_cache().put(RESULT_NAMESPACE, {"key": key}, result, ttl)
+    except Exception:  # noqa: BLE001
+        return
+
+
 async def run_search(conditions: HomeConditions) -> dict[str, Any]:
     key = cache_key(conditions)
     cached = RESULT_CACHE.get(key)
+    if cached is None:
+        cached = disk_result_get(key)
+        if cached is not None:
+            RESULT_CACHE.put(key, cached)
     if cached is not None:
         return {**cached, "cached": True}
     task = IN_FLIGHT.get(key)
@@ -139,7 +173,13 @@ async def _search_and_remember(conditions: HomeConditions, key: str) -> dict[str
     if "report_markdown" not in result:
         result["report_markdown"] = render(result)
     if result.get("status") != "error":
-        RESULT_CACHE.put(key, result, CACHE_SECONDS if settled(result) else UNSETTLED_CACHE_SECONDS)
+        ttl = CACHE_SECONDS if settled(result) else UNSETTLED_CACHE_SECONDS
+        RESULT_CACHE.put(key, result, ttl)
+        disk_result_put(key, result, ttl)
+        ms = (result.get("stats") or {}).get("ms")
+        if ms:
+            LAST_STAGE_MS.clear()
+            LAST_STAGE_MS.update(ms)
     return result
 
 
@@ -306,19 +346,44 @@ async def answer(raw: Any) -> dict[str, Any]:
     return compact(await run_search(conditions))
 
 
-async def search_homes(conditions: Any = None) -> dict[str, Any]:
+def end_line(status: Any, count: int) -> str:
+    """응답 맨 끝의 보이는 한 줄. 이 줄까지 받았으면 응답을 온전히 받은 것이다."""
+    return f"(HomeFit 결과 끝 · 상태 {status} · 동네 {count}곳)"
+
+
+async def agent_text(raw: Any, focus: Any = None) -> str:
+    """에이전트에 돌려줄 글 하나. 요약(또는 focus가 가리키는 동네의 상세)과 끝 줄. 거절·오류도 안내 글과 끝 줄이다."""
+    conditions = read_conditions(raw)
+    if isinstance(conditions, dict):
+        return f"{conditions['report_markdown']}\n\n{end_line(conditions['status'], conditions['result_count'])}"
+    result = await run_search(conditions)
+    status, results = result.get("status"), result.get("results") or []
+    if status == "error":
+        text, count = result["report_markdown"], 0
+    elif focus is not None and not is_blank(focus):
+        item = pick_item(results, focus)
+        if item is None:
+            text, count = unknown_focus_text(results, " ".join(str(focus).split())[:40]), len(results)
+        else:
+            text, count = render_detail(result, item), 1
+    else:
+        text, count = result.get("summary_markdown") or result["report_markdown"], len(results)
+    return f"{text}\n\n{end_line(status, count)}"
+
+
+async def search_homes(conditions: Any = None, focus: Any = None) -> CallToolResult:
     """자주 가는 곳 1곳에서 3곳(직장·학교·기타), 가구 유형, 전월세 예산으로 살 만한 동네(법정동)를 추천합니다.
 
     최근 완료 3개월의 같은 크기 신규 전월세 계약을 동네별로 묶어 시세(중앙값·범위·계약 수)를 내고,
     동네 대표 단지 위치에서 도착 시각 기준 대중교통 통근과 가구 유형에 맞는 생활·교육 인프라를 확인합니다.
-    조건을 다 맞춘 동네가 없어도 가장 가까운 동네 5곳을 '안 맞는 점'과 함께 돌려줍니다.
-    결과는 현재 매물이 아닙니다. 동네마다 시세 예시 단지와 네이버 부동산 지도 링크(동네 중심)를 붙입니다.
-    금액은 만원 단위입니다(4억 = 40000). 선택 항목이 비어 있으면 서버가 기본값을 쓰고 보고서의 '이렇게 가정했어요'에 적습니다. 매매는 지원하지 않습니다.
-    응답은 status, report_markdown, result_count, fits_count, solid_fits_count, tradeoffs, error_code, decline, cached입니다.
-    report_markdown은 표, 가정, 확인할 점까지 담은 완성된 마크다운 보고서입니다. 같은 조건을 다시 보내면 캐시된 같은 보고서가 돌아옵니다(cached = true).
-    status가 error여도 report_markdown에 이유와 다시 하는 방법이 들어 있습니다.
+    조건을 다 맞춘 동네가 없어도 가장 가까운 동네를 '안 맞는 점'과 함께 돌려줍니다.
+    결과는 현재 매물이 아닙니다. 동네마다 시세 예시와 네이버 부동산 지도 링크(대표 단지 위치)가 붙습니다.
+    금액은 만원 단위입니다(4억 = 40000). 선택 항목이 비어 있으면 서버가 기본값을 쓰고 결과에 적습니다. 매매는 지원하지 않습니다.
+    응답은 마크다운 글 하나입니다. 동네 비교 표, 동네별 한 줄, 조건을 바꿨을 때의 변화, 데이터 기준, 이번 조건을 한 줄로 적은 문장이 들어 있고 마지막 줄에 상태가 적힙니다.
+    focus에 동네 이름이나 순위 번호가 있으면 같은 검색 결과에서 그 동네 하나의 상세(시세 예시 단지, 단지별 통근, 생활 시설, 학교, 확인할 점)가 돌아옵니다.
+    오류와 거절도 이유와 다시 하는 방법을 적은 글로 돌아옵니다. 같은 조건의 결과는 캐시됩니다.
     """
-    return await answer(conditions)
+    return CallToolResult(content=[TextContent(type="text", text=await agent_text(conditions, focus))])
 
 
 async def search_homes_text(request: Any = None) -> dict[str, Any]:
@@ -327,7 +392,8 @@ async def search_homes_text(request: Any = None) -> dict[str, Any]:
     request는 search_homes의 conditions 객체를 JSON으로 쓴 글입니다. 앞뒤에 설명이나 코드 울타리가 붙어 있어도 읽습니다.
     {"decline": "매매"} 또는 {"decline": "장소없음"}이 오면 검색하지 않고 status "declined"와 안내 문장을 report_markdown에 담아 돌려줍니다.
     JSON이 깨졌거나 값이 틀리면 status "error"와 어느 칸이 왜 틀렸는지 적은 report_markdown을 돌려줍니다.
-    응답 모양은 search_homes와 같습니다. 성공, 거절, 오류 어느 경우든 안내 글은 report_markdown에 들어 있습니다.
+    응답은 status, report_markdown, result_count, fits_count, solid_fits_count, tradeoffs, error_code, decline, cached입니다.
+    report_markdown은 표, 가정, 동네별 자세히, 확인할 점까지 담은 완성된 마크다운 보고서입니다. 성공, 거절, 오류 어느 경우든 안내 글은 report_markdown에 들어 있습니다.
     """
     return await answer(request)
 
@@ -358,18 +424,13 @@ async def search_homes_report(request: Any = None, part: int = 1, of: int = 1) -
                                    for text in report_pieces(out["report_markdown"], part, of)])
 
 
-def status_line(out: dict[str, Any]) -> str:
-    return (f"<!-- status={out.get('status')} result_count={out.get('result_count', 0)} "
-            f"fits_count={out.get('fits_count', 0)} solid_fits_count={out.get('solid_fits_count', 0)} "
-            f"cached={str(bool(out.get('cached'))).lower()} -->")
-
-
 def plain_version(function):
-    """HOMEFIT_PLAIN_RESPONSE=1일 때 등록하는 판: 보고서를 content 한 곳에만 싣고 상태 값은 끝의 한 줄로 둔다."""
+    """HOMEFIT_PLAIN_RESPONSE=1일 때 search_homes_text·check_place에 쓰는 판: 보고서를 content 한 곳에만 싣고 상태는 끝의 보이는 한 줄로 둔다."""
     @functools.wraps(function)
     async def wrapper(*args, **kwargs):
         out = await function(*args, **kwargs)
-        return CallToolResult(content=[TextContent(type="text", text=f"{out['report_markdown']}\n\n{status_line(out)}")])
+        line = end_line(out.get("status"), out.get("result_count", 0))
+        return CallToolResult(content=[TextContent(type="text", text=f"{out['report_markdown']}\n\n{line}")])
     return wrapper
 
 
@@ -388,7 +449,7 @@ def echo_fill(chars: int = 1000, kind: str = "ascii", items: int = 1) -> CallToo
 async def check_place(place: Any = None, conditions: Any = None) -> dict[str, Any]:
     """동네·역 이름 하나가 속한 시군구만 같은 조건으로 다시 검색합니다(search_homes의 region_queries를 그 한 곳으로 둔 것).
 
-    특정 단지나 현재 매물을 확인하는 기능이 아닙니다. 응답 모양은 search_homes와 같고 checked_place가 붙습니다.
+    특정 단지나 현재 매물을 확인하는 기능이 아닙니다. 응답 모양은 search_homes_text와 같고 checked_place가 붙습니다.
     """
     scoped = read_conditions(conditions)
     if isinstance(scoped, dict):
@@ -403,7 +464,9 @@ async def check_place(place: Any = None, conditions: Any = None) -> dict[str, An
 
 # 모델에 보여 줄 인자 스키마는 아래 함수들의 것이다. 실제 도구는 인자를 아무 값(Any)으로 받아 직접 검증한다.
 # SDK가 먼저 검증하면 값 하나가 틀려도 보고서 없이 영어 오류 글("1 validation error …")만 돌아가기 때문이다.
-def _search_homes_schema(conditions: HomeConditions): ...
+def _search_homes_schema(conditions: HomeConditions, focus: Annotated[str, Field(
+        max_length=40, description="자세히 볼 동네 이름이나 순위 번호(선택). 있으면 요약 대신 그 동네 하나의 "
+                                   "단지 예시·통근·학교·확인할 점을 돌려줌")] = ""): ...
 
 
 def _search_homes_text_schema(request: Annotated[str, Field(
@@ -440,7 +503,7 @@ TOOLS = {"get_server_info": (get_server_info, None), "search_homes": (search_hom
          "search_homes_text": (search_homes_text, _search_homes_text_schema),
          "search_homes_report": (search_homes_report, _search_homes_report_schema),
          "check_place": (check_place, _check_place_schema)}
-PLAIN_TOOLS = {"search_homes", "search_homes_text", "check_place"}
+PLAIN_TOOLS = {"search_homes_text", "check_place"}
 
 
 def disabled_tools() -> set[str]:
@@ -458,7 +521,7 @@ def build_mcp(disabled: set[str] | None = None) -> MCPServer:
         if name in disabled:
             continue
         title, annotations = TOOL_META[name]
-        if name in ("search_homes_report", "echo_fill"):
+        if name in ("search_homes", "search_homes_report", "echo_fill"):
             server.add_tool(function, name=name, title=title, annotations=annotations, structured_output=False)
         elif PLAIN_RESPONSE and name in PLAIN_TOOLS:
             server.add_tool(plain_version(function), name=name, title=title, annotations=annotations,

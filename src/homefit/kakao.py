@@ -42,6 +42,22 @@ def rejection_reason(service: str, response: httpx.Response, secret: str = "") -
     return f"{service} HTTP {response.status_code}" + (f" {reason}" if reason else "")
 
 
+def address_key(text: str) -> str:
+    """'경기도 용인시 기흥구 보라동 570' → '경기용인시기흥구보라동570'. 시도는 짧은 이름으로, 띄어쓰기는 뺀다."""
+    from .market import SIDO_SHORT
+    tokens = (text or "").split()
+    if tokens and tokens[0] in SIDO_SHORT:
+        tokens[0] = SIDO_SHORT[tokens[0]]
+    return "".join(tokens)
+
+
+def same_address(query: str, document: dict) -> bool:
+    key = address_key(query)
+    names = [document.get("address_name"), (document.get("address") or {}).get("address_name"),
+             (document.get("road_address") or {}).get("address_name")]
+    return bool(key) and any(name and address_key(name) == key for name in names)
+
+
 class KakaoMaps:
     """One request-scoped client; no persistent storage of queried locations."""
 
@@ -132,7 +148,12 @@ class KakaoMaps:
             )
         data, _ = await self.get("/v2/local/search/address.json", {"query": location.name, "size": 5})
         documents = data.get("documents", [])
-        if len(documents) == 1 and data.get("meta", {}).get("total_count", 1) == 1:
+        if not (len(documents) == 1 and data.get("meta", {}).get("total_count", 1) == 1):
+            # 카카오는 '보라동 570'에 '지곡동 570'처럼 번지가 같은 다른 동을 함께 돌려준다. 주소가 그대로 맞는 것이
+            # 하나뿐이면 그것을 쓴다(단지 주소가 이 경우로 버려져 동네가 통째로 '위치를 찾지 못함'이 되곤 했다).
+            matched = [d for d in documents if same_address(location.name, d)]
+            documents = matched if len(matched) == 1 else documents
+        if len(documents) == 1:
             d = documents[0]
             try:
                 return ResolvedLocation(

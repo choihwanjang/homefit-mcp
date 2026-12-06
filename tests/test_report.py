@@ -29,8 +29,9 @@ def test_burden_assets_reduce_loan():
 
 
 def _item(name, rank, deposit, deals=3, misses=()):
-    return {"rank": rank, "name": name, "sigungu": "관악구", "commute": {"남편": 45.5, "아내": 23.2},
-            "fits": not misses, "misses": list(misses),
+    return {"rank": rank, "name": name, "dong": name.split()[-1], "sigungu": "관악구",
+            "commute": {"남편": 45.5, "아내": 23.2}, "evidence": "충분", "strict_solid": True,
+            "fits": not misses, "misses": list(misses), "budget_match": not misses,
             "price": {"deal": "전세", "median_man": deposit, "low_man": deposit - 2000, "high_man": deposit + 3000,
                       "deposit_median_man": deposit, "matching_deposit_median_man": deposit,
                       "matching_rent_median_man": 0, "budget_matching_deals": deals, "new_deals": deals + 2},
@@ -45,10 +46,19 @@ def _item(name, rank, deposit, deals=3, misses=()):
                      "elementary": {"name": "서울관악초등학교", "walk_min_estimate": 6.5}}}
 
 
+def _place(label, query):
+    return {"label": label, "query": query, "kind": "직장", "arrive_by": "09:00", "max_min": 50,
+            "days_per_week": None, "hard_limit": True}
+
+
 def _result():
     return {"status": "ok", "assumptions": ["출근 날짜는 다음 평일입니다."],
-            "conditions": {"workplaces": [{"label": "남편"}, {"label": "아내"}], "assets_man": None,
-                           "arrival_date": "2026-12-07"},
+            "conditions": {"workplaces": [_place("남편", "판교역"), _place("아내", "여의도역")], "assets_man": None,
+                           "arrival_date": "2026-12-07", "deal": "전세", "deposit_max_man": 40000, "rent_max_man": None,
+                           "household": "신혼", "house_types": ["아파트"], "area_m2": [54.0, 64.0], "priority": "both"},
+            "given": {"household": True, "area_m2": False, "house_types": False, "places": [
+                {"label": True, "arrive_by": True, "max_min": True, "days_per_week": False}] * 2},
+            "budget_given": True, "notes": [], "regions": [{"sido": "서울특별시", "sigungu": "관악구"}],
             "months": ["202609", "202610", "202611"],
             "results": [_item("관악구 봉천동", 1, 35000),
                         _item("관악구 신림동", 2, 41000, 0, ["남편 통근 2분 초과"])],
@@ -62,14 +72,19 @@ def test_render_is_deterministic_and_has_table(monkeypatch):
     attach_burden(result, None)
     text = render(result)
     assert text == render(result)
-    assert "## 추천 동네 (조건을 모두 맞춘 1곳 + 가장 가까운 1곳)" in text
-    assert ("| 순위 | 동네 | 남편 통근(대중교통) | 아내 통근(대중교통) | 동네 시세 (최근 3개월 신규 계약) | 생활 (대표 단지 주변) | 안 맞는 점·주의 |"
-            in text)
-    assert "| 1 | 관악구 봉천동 | 46분 | 23분 | 전세 3억 5,000만 (3억 3,000만∼3억 8,000만 · 계약 5건, 예산 안 3건) |" in text
-    assert ("봉천역 300m · 마트 1km 2곳·2km 6곳 · 소아과 1km 안 없음·가장 가까운 1.2km·2km 9곳(일요일 진료 확인 2곳)"
-            " · 서울관악초등학교 약 7분 | - |") in text
-    assert "| 남편 통근 2분 초과 |" in text
-    assert "- 관악구 봉천동: 무학(1998년) 3억 5,000만·2건 · [네이버 부동산 지도에서 이 동네 보기](https://land.example/1)" in text
+    assert text.startswith("**조건에 맞는 동네 1곳 · 조건을 조금 벗어난 대안 1곳**")
+    assert "| 동네 | 통근(남편·아내) | 전세 |" in text and "| 2. 신림동 | 46분 · 23분 | 4억 1,000만 |" in text
+    assert "| 1. 봉천동 | 46분 · 23분 | 3억 5,000만 |" in text
+    assert "- **관악구 봉천동**: 최근 계약 5건 중 3건이 예산 안 · 봉천역 300m · [매물 지도](https://land.example/1)" in text
+    assert "- **관악구 신림동**: 남편 통근 2분 초과 · 최근 계약 2건 중 0건이 예산 안 · 봉천역 300m" in text
+    # 표는 3열이고, 한 동네의 사실은 '동네별 자세히'의 한 덩이에 모인다
+    block = text.split("### 1. 관악구 봉천동 · 조건에 맞음\n")[1].split("\n\n")[0]
+    assert "- 시세: 전세 3억 5,000만 (3억 3,000만∼3억 8,000만 · 계약 5건, 예산 안 3건)" in block
+    assert "- 시세 예시: 무학(1998년) 3억 5,000만·2건" in block
+    assert ("- 생활: 봉천역 300m · 마트 1km 2곳·2km 6곳 · 소아과 1km 안 없음·가장 가까운 1.2km·2km 9곳(일요일 진료 확인 2곳)") in block
+    assert "서울관악초등학교" not in block   # 직선거리로 가까운 학교는 더 이상 생활 칸에 쓰지 않는다
+    assert "### 2. 관악구 신림동 · 조건을 벗어남: 남편 통근 2분 초과" in text
+    assert "## 가정한 것\n- 출근 날짜는 다음 평일입니다." in text
     assert "월 부담" not in text
 
 
@@ -80,7 +95,7 @@ def test_render_with_burden(monkeypatch):
     attach_burden(result, None)
     text = render(result)
     assert result["results"][0]["monthly_burden"]["monthly_man"] == 117  # 35000×4/1200 = 116.67
-    assert "| 월 부담 |" in text and "| 117만 |" in text
+    assert "- 월 부담: 117만" in text
     assert "보증금 전액을 대출로 보고" in text
     assert "연 4.0%" in text and "테스트 금리" in text
 
@@ -226,35 +241,35 @@ COND = {"household": "가족", "deal": "전세", "deposit_max_man": 40000,
 
 def _commute_points(item):
     from homefit.report import check_points
-    return [p for p in check_points(item, COND, limit=10) if "모든 상한 안이에요" in p]
+    return [p for p in check_points(item, COND, limit=10) if "분 안이에요" in p]
 
 
 def test_commute_sentence_two_ok_names_and_one_named_over():
     item = _commute_item([30, 38, 51], ok_names=["가단지", "나단지"])
-    assert _commute_points(item) == ["잰 단지 3곳 중 2곳(가단지, 나단지)만 모든 상한 안이에요. 다단지는 엄마 통근이 51분 걸려요."]
+    assert _commute_points(item) == ["통근을 잰 단지 3곳 가운데 2곳(가단지, 나단지)이 40분 안이에요. 다단지는 엄마 통근이 51분 걸려요."]
 
 
 def test_commute_sentence_one_ok_name_and_two_over_uses_until():
     item = _commute_item([30, 45, 51], ok_names=["가단지"])
-    assert _commute_points(item) == ["잰 단지 3곳 중 1곳(가단지)만 모든 상한 안이에요. 다른 단지는 엄마 통근이 51분까지 걸려요."]
+    assert _commute_points(item) == ["통근을 잰 단지 3곳 가운데 1곳(가단지)이 40분 안이에요. 다른 단지는 엄마 통근이 51분까지 걸려요."]
 
 
 def test_commute_sentence_drops_parentheses_when_ok_names_repeat():
     item = _commute_item([30, 38, 51], ok_names=["트윈타워", "트윈타워"])
-    assert _commute_points(item) == ["잰 단지 3곳 중 2곳만 모든 상한 안이에요. 다단지는 엄마 통근이 51분 걸려요."]
+    assert _commute_points(item) == ["통근을 잰 단지 3곳 가운데 2곳이 40분 안이에요. 다단지는 엄마 통근이 51분 걸려요."]
 
 
 def test_commute_sentence_over_complex_sharing_an_ok_name_is_not_named():
     item = _commute_item([30, 38, 51], ok_names=["가단지", "다단지"])
     item["complexes"][2]["name"] = "가단지"
-    assert _commute_points(item) == ["잰 단지 3곳 중 2곳(가단지, 다단지)만 모든 상한 안이에요. 다른 단지는 엄마 통근이 51분 걸려요."]
+    assert _commute_points(item) == ["통근을 잰 단지 3곳 가운데 2곳(가단지, 다단지)이 40분 안이에요. 다른 단지는 엄마 통근이 51분 걸려요."]
 
 
 def test_commute_sentence_for_old_cached_results_without_names():
     two = _commute_points(_commute_item([30, 38, 51]))                  # 옛 결과: 2곳 → 괄호 없음, 오류 없음
-    assert two == ["잰 단지 3곳 중 2곳만 모든 상한 안이에요. 다단지는 엄마 통근이 51분 걸려요."]
+    assert two == ["통근을 잰 단지 3곳 가운데 2곳이 40분 안이에요. 다단지는 엄마 통근이 51분 걸려요."]
     one = _commute_points(_commute_item([30, 45, 51]))                  # 옛 결과: 1곳 → 기준 단지 이름
-    assert one == ["잰 단지 3곳 중 1곳(가단지)만 모든 상한 안이에요. 다른 단지는 엄마 통근이 51분까지 걸려요."]
+    assert one == ["통근을 잰 단지 3곳 가운데 1곳(가단지)이 40분 안이에요. 다른 단지는 엄마 통근이 51분까지 걸려요."]
 
 
 def test_general_points_walk_caution_follows_the_value_not_the_household():
@@ -275,6 +290,7 @@ def test_render_shows_walk_caution_for_newlywed_without_zone_data_only(monkeypat
     result = _result()                       # 첫 동네에 elementary 걷는 시간이 있다
     result["conditions"]["household"] = "신혼"
     assert caution in render(result)
+    assert "서울관악초등학교" not in render(result)
     for item in result["results"]:
         item["life"].pop("elementary")
     assert caution not in render(result)
@@ -317,11 +333,12 @@ def _wolse_result():
 def test_wolse_report_example_line_has_deposit_and_rent_together_and_new_sentences(monkeypatch):
     monkeypatch.delenv("HOMEFIT_BASE_RATE", raising=False)
     text = render(_wolse_result())
-    lines = [line for line in text.splitlines() if "네이버 부동산 지도에서 이 동네 보기" in line]
-    assert lines and all("보증금" in line and "/ 월" in line for line in lines)
-    assert "월세는 낮지만 보증금이 예산의 2배를 넘는 계약 4건은 예산 안으로 세지 않았어요. 보증금을 더 낼 수 있으면 보증금 예산을 올려 다시 찾아보세요." in text
+    examples = [line for line in text.splitlines() if line.startswith("- 시세 예시")]
+    assert examples and all("보증금 1,000만 / 월 55만" in line for line in examples)
+    assert "월세는 낮지만 보증금이 예산의 2배(2,000만)를 넘는 계약 4건은 예산 안으로 세지 않았어요. 보증금을 더 낼 수 있으면 보증금 예산을 올려 다시 찾아보세요." in text
     assert ("- 월세 예산 비교: 보증금이 예산을 넘은 만큼은 연 5%로 월세에 더해 봤어요(300만 초과 ≈ 월 1.25만). "
-            "보증금이 예산의 2배(적어도 500만 더한 값)를 넘는 계약은 예산 밖으로 봤어요. 이번 조사에서는 8건이 여기에 해당했어요.") in text
+            "보증금이 예산의 2배(적어도 500만 더한 값)를 넘는 계약은 예산 밖으로 봤어요. "
+            "말한 상한 그대로 맞는 계약은 따로 세어 함께 적었어요. 이번 조사에서는 8건이 여기에 해당했어요.") in text
     assert "~" not in text and "∼" in text   # 범위는 ∼(U+223C)
 
 
@@ -334,3 +351,12 @@ def test_wolse_report_without_capped_deals_has_no_capped_sentences(monkeypatch):
     text = render(result)
     assert "예산 안으로 세지 않았어요" not in text and "이번 조사에서는" not in text
     assert "예산의 2배(적어도 500만 더한 값)를 넘는 계약은 예산 밖으로 봤어요." in text
+
+
+def test_example_text_shows_strict_count_when_smaller():
+    from homefit.report import example_text
+    base = {"name": "가단지", "build_year": 2001, "median_man": 55, "deals": 3, "budget_deals": 3, "budget_strict_deals": 1,
+            "budget_median_man": 55, "example_deposit_man": 1000, "example_rent_man": 55, "example_burden_man": 55}
+    assert example_text(base, "월세", True, 1000) == "가단지(2001년) 보증금 1,000만 / 월 55만·예산 안 3건(보증금 1,000만 이하 1건)"
+    same = {**base, "budget_strict_deals": 3}
+    assert example_text(same, "월세", True, 1000) == "가단지(2001년) 보증금 1,000만 / 월 55만·예산 안 3건"

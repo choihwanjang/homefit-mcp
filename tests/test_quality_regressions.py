@@ -128,7 +128,7 @@ async def test_evaluate_lists_ok_and_over_complex_names():
     assert not set(item["commute_ok_names"]) & set(item["commute_over_names"])
     text = result["report_markdown"]
     ok_text = ", ".join(item["commute_ok_names"])
-    assert f"잰 단지 3곳 중 2곳({ok_text})만 모든 상한 안이에요." in text
+    assert f"통근을 잰 단지 3곳 가운데 2곳({ok_text})이 40분 안이에요." in text
     assert f"{item['commute_over_names'][0]}" in text and "51분 걸려요" in text
 
 
@@ -153,9 +153,9 @@ async def test_wolse_deposit_cap_keeps_big_deposit_contract_out_of_representativ
     assert "5만·예산 안" not in result["report_markdown"]
     assert item["price"]["deposit_capped_deals"] == 1
     report = result["report_markdown"]
-    assert "보증금이 예산의 2배를 넘는 계약 1건은 예산 안으로 세지 않았어요" in report
+    assert "넘는 계약 1건은 예산 안으로 세지 않았어요" in report
     assert "보증금이 예산의 2배(적어도 500만 더한 값)를 넘는 계약은 예산 밖으로 봤어요" in report
     assert "이번 조사에서는 1건이 여기에 해당했어요" in report
     assert "~" not in report.split("## 데이터 기준")[1].split("> ")[0]
-    example_line = next(line for line in report.splitlines() if line.startswith("- ") and "네이버 부동산 지도" in line)
+    example_line = next(line for line in report.splitlines() if line.startswith("- 시세 예시"))
     assert "보증금" in example_line and "/ 월" in example_line

@@ -1,13 +1,27 @@
 from __future__ import annotations
 
+import asyncio
+import logging
 import re
+import time
+from contextlib import contextmanager
 from datetime import UTC, date, datetime
 from urllib.parse import quote
 
 from .aio import gather_limited
+from .brief import (
+    ACADEMY_RANK_NOTE,
+    ACADEMY_SKIP_NOTE,
+    build_given,
+    build_notes,
+    render_summary,
+    resume_line,
+    station_parts,
+)
 from .conditions import KST, HomeConditions, backfill_months, josa, recent_months
 from .kakao import MapError
-from .life import collect_life
+from .life import academy_edu, collect_life
+from .links import attach_naver_links, filter_enabled, kakao_car_url, link_conditions, naver_land_url
 from .market import (
     EVIDENCE_SOLID,
     clean_complexes,
@@ -15,19 +29,55 @@ from .market import (
     full_place_name,
     group_dongs,
     merge_backfill,
+    sido_short,
 )
 from .models import Location, ResolvedLocation, haversine_m
 from .regions import SECOND_RING, can_keep_limits, est_minutes, km_between, main_est, plan_regions
 from .report import attach_burden, money, render
-from .tradeoffs import compute_tradeoffs, empty_hint
+from .tradeoffs import commute_ok, compute_tradeoffs, empty_hint
 from .units import half_up, move_word, span
 
-RULES_VERSION = 4   # 판정·순위 규칙의 판 번호. 결과 캐시 키에 들어가 규칙이 바뀌면 옛 결과가 나가지 않는다.
+log = logging.getLogger("homefit")
+RULES_VERSION = 8   # 판정·순위 규칙의 판 번호. 결과 캐시 키에 들어가 규칙이 바뀌면 옛 결과가 나가지 않는다.
 PUBLIC_PARALLEL = 6    # 실거래 조회를 한 번에 몇 개씩 부를지. 캐시가 빈 첫 실행 시간을 줄인다.
 GEOCODE_PARALLEL = 8   # 단지 주소 → 좌표
 LIFE_PARALLEL = 5      # 최종 동네의 생활 시설
 SOLID = ("충분", "충분(6개월)")
-TIER_RANK = {"충분": 0, "충분(6개월)": 1, "참고": 2}
+ACADEMY_PROV_MAX = 16   # 학군 중시일 때 2단계 전에 학원 수를 세는 1단계 맞는 동네 수(30일 캐시, 동네당 1회)
+ACADEMY_BANDS = (200, 90)   # 반경 1km 입시·교과학원 수 구간 경계. 12곳 표본(2026-12)에서 비어 있던 자리라 표본이 늘어 바뀌면 RULES_VERSION을 올린다.
+STATION_RADIUS_M = 500    # 자주 가는 곳 근처 역(노선 이름을 알려고 한 번 찾는다)
+
+
+class StageTimer:
+    """검색 단계별 걸린 시간(ms). 사용자 글에는 싣지 않고 stats["ms"]와 로그, get_server_info에만 둔다."""
+
+    def __init__(self):
+        self.ms: dict[str, int] = {}
+        self.begin = time.perf_counter()
+
+    @contextmanager
+    def stage(self, name: str):
+        started = time.perf_counter()
+        try:
+            yield
+        finally:
+            self.ms[name] = self.ms.get(name, 0) + round((time.perf_counter() - started) * 1000)
+
+    def done(self) -> dict[str, int]:
+        return {**self.ms, "total": round((time.perf_counter() - self.begin) * 1000)}
+
+
+def academy_band(count: int) -> int:
+    """입시·교과학원 수 구간: 0(200곳 이상) / 1(90곳 이상) / 2(그 밖). 거르지 않고 같은 묶음 안의 순서에만 쓴다."""
+    return 0 if count >= ACADEMY_BANDS[0] else 1 if count >= ACADEMY_BANDS[1] else 2
+
+
+def tier_of(item) -> int:
+    """맞는 동네의 순위 등급. 요약의 묶음 순서(조건에 맞는 동네 → 보증금을 더 내면 맞는 동네 → 계약이 적어 참고)와 같다:
+    상한 그대로 맞고 근거가 충분(6개월 보강 포함) 0 → 보증금을 더 내야 맞음 1 → 참고 2. 순위 번호가 표시 순서와 어긋나지 않게 한다."""
+    if item.get("evidence") == "참고":
+        return 2
+    return 0 if item.get("strict_solid", True) else 1
 
 
 # ---------------------------------------------------------------------------
@@ -53,9 +103,16 @@ def rank_main(minutes: dict, conditions):
     return max(times)
 
 
+def range_upper(item, conditions) -> dict:
+    """표에 보이는 통근 범위의 끝(가장 먼 단지). 맞는 동네는 상한을 지킨 단지들의 범위를 쓴다."""
+    spans = item.get("commute_range_ok") or item.get("commute_range") or {}
+    return {w.label: (spans.get(w.label) or [item["commute"][w.label]] * 2)[1] for w in conditions.workplaces}
+
+
 def rank_key(item, conditions):
-    return (rank_main(item["commute"], conditions), round(weekly_average(item, conditions), 2),
-            item["price"]["median_man"], item["key"])
+    # 가장 가까운 단지의 통근이 같으면 범위 끝이 짧은 동네가 앞선다(30∼33분이 30∼40분보다 먼저)
+    return (rank_main(item["commute"], conditions), rank_main(range_upper(item, conditions), conditions),
+            round(weekly_average(item, conditions), 2), item["price"]["median_man"], item["key"])
 
 
 def overshoot(minutes: dict, conditions) -> int:
@@ -82,13 +139,13 @@ def misses(item, conditions):
             all_over = [m[w.label] - w.max_min for m in measured]
             if n >= 2 and min(all_over) >= 1:
                 low, high = min(all_over), max(all_over)
-                tail = "" if low == high else f"(잰 단지 {n}곳 모두)"
+                tail = "" if low == high else f"(단지 {n}곳 모두)"
                 texts.append(f"{w.label} {word} {span(low, high)}분 초과{tail}")
             else:
                 assert over >= 1
                 texts.append(f"{w.label} {word} {over}분 초과")
         if n >= 2 and not any("모두)" in t for t in texts):
-            texts.append("단지마다 한쪽 통근이 상한을 넘어요(한 단지에서 모두 맞는 곳 없음)")
+            texts.append("단지마다 한쪽 통근이 원하신 시간을 넘어요(한 단지에서 모두 맞는 곳 없음)")
     if not item["budget_match"]:
         score += item["budget_over_pct"]
         if conditions.deal == "월세":
@@ -323,6 +380,14 @@ class Searcher:
         self.limits = {w.label: w.max_min for w in conditions.workplaces if w.hard_limit}
         self.reduced: list[str] = []
         self.routed_dongs = 0
+        self.academy: dict[str, dict] = {}       # 동네 key → 학원 수 조회 결과(학군 중시일 때만)
+        self.academy_bands: dict[str, int] = {}  # 모든 맞는 동네의 수를 얻었을 때만 채운다
+
+    def academy_band_of(self, item) -> int:
+        """구간을 쓰지 않으면 0(순서 그대로). 쓰는데 세지 않은 동네(2단계 전 통근 순 뒤쪽)는 센 동네 모두의 뒤에 둔다."""
+        if not self.academy_bands:
+            return 0
+        return self.academy_bands.get(item["key"], len(ACADEMY_BANDS) + 1)
 
     def st(self, dong) -> dict:
         return self.state.setdefault(dong["key"], {"points": {}, "measures": {}, "first": None, "failed": False})
@@ -432,13 +497,17 @@ class Searcher:
         if not measures:
             return None
         c = self.c
-        ok = [i for i, m in measures.items() if overshoot(m["minutes"], c) == 0]
+        # 통근이 맞는 단지에 예산 안 계약이 없으면 그 통근은 쓸 수 없다. 예산을 말했으면 예산 안 계약이 있는 단지에서만 판정한다.
+        basis = list(measures)
+        if c.budget_given:
+            basis = [i for i in measures if (dong["complexes"][i].get("budget_deals") or 0) >= 1] or basis
+        ok = [i for i in basis if overshoot(measures[i]["minutes"], c) == 0]
         if ok:
             best = min(ok, key=lambda i: (rank_main(measures[i]["minutes"], c),
                                           round(weekly_avg_of(measures[i]["minutes"], c), 2), i))
         else:
-            best = min(measures, key=lambda i: (overshoot(measures[i]["minutes"], c),
-                                                rank_main(measures[i]["minutes"], c), i))
+            best = min(basis, key=lambda i: (overshoot(measures[i]["minutes"], c),
+                                             rank_main(measures[i]["minutes"], c), i))
         pick = measures[best]
         point = pick["point"]
         complexes = []
@@ -446,16 +515,17 @@ class Searcher:
             row = dict(row)
             if idx in measures:
                 row["commute"] = dict(measures[idx]["minutes"])
+                row["commute_basis"] = idx in basis
             complexes.append(row)
         item = {k: v for k, v in dong.items()}
         item["complexes"] = complexes
         item.update({
             "commute": dict(pick["minutes"]), "commute_evidence": dict(pick["cells"]),
             "best_complex": dong["complexes"][best]["name"],
-            "commute_ok_complexes": len(ok), "commute_measured_complexes": len(measures),
+            "commute_ok_complexes": len(ok), "commute_measured_complexes": len(basis),
             # 상한을 모두 지킨 단지(기준 단지가 첫째, 나머지는 단지 순서)와 하나라도 넘은 단지 이름
             "commute_ok_names": [dong["complexes"][i]["name"] for i in ([best] if ok else []) + sorted(set(ok) - {best})],
-            "commute_over_names": [dong["complexes"][i]["name"] for i in sorted(measures) if i not in ok],
+            "commute_over_names": [dong["complexes"][i]["name"] for i in sorted(basis) if i not in ok],
             "coordinates": {"longitude": point.longitude, "latitude": point.latitude},
             # 통학구역을 찾을 대표 단지 좌표(기준 단지가 첫째). 내부 계산용이라 응답에는 싣지 않는다.
             "_complex_points": [{"name": dong["complexes"][i]["name"], "longitude": measures[i]["point"].longitude,
@@ -464,17 +534,29 @@ class Searcher:
             "links": {"google_map": "https://www.google.com/maps/search/?api=1&query="
                                     + quote(full_place_name(dong["sido"], dong["sigungu"], dong["dong"])),
                       # 대표 단지 좌표로 네이버 부동산 지도를 연다(동네 이름 검색은 '결과 없음'이 뜬다).
-                      "naver_land_map": (f"https://fin.land.naver.com/map?center="
-                                         f"{point.longitude:.5f}-{point.latitude:.5f}&zoom=16")},
-            "link_status": "대표 단지 좌표 지도 링크·현재 매물 여부 미검증",
-            "_measured": [m["minutes"] for m in measures.values()],
+                      "naver_land_map": naver_land_url(point.longitude, point.latitude, c)},
+            "link_status": ("대표 단지 좌표 지도 링크·확인된 거래 종류·주택 유형·보증금 필터만 포함·현재 매물 여부 미검증" if filter_enabled(c)
+                            else "대표 단지 좌표 지도 링크·현재 매물 여부 미검증"),
+            "_measured": [measures[i]["minutes"] for i in sorted(basis)],
             "_best_idx": best,
         })
         item["price"] = dict(dong["price"])
-        if len(measures) >= 2:
-            item["commute_range"] = {w.label: [min(m["minutes"][w.label] for m in measures.values()),
-                                               max(m["minutes"][w.label] for m in measures.values())]
+        if len(basis) >= 2:
+            item["commute_range"] = {w.label: [min(measures[i]["minutes"][w.label] for i in basis),
+                                               max(measures[i]["minutes"][w.label] for i in basis)]
                                      for w in c.workplaces}
+        if filter_enabled(c):   # 글자가 모자라면 요약이 필터 없는 주소로 되돌린다
+            item["links"]["naver_land_map_plain"] = naver_land_url(point.longitude, point.latitude, c, with_filter=False)
+            item["links"]["naver_land_map_no_deposit"] = naver_land_url(point.longitude, point.latitude, c,
+                                                                       with_deposit=False)
+            # 요약용 짧은 주소(면적 빼기). 동네 상세는 위의 전체 주소를 쓴다.
+            item["links"]["naver_land_map_short"] = naver_land_url(point.longitude, point.latitude, c, with_area=False)
+            item["links"]["naver_land_map_short_no_deposit"] = naver_land_url(point.longitude, point.latitude, c,
+                                                                             with_deposit=False, with_area=False)
+        if ok:   # 맞는 동네의 표는 상한을 모두 지킨 단지의 범위를 쓴다(넘는 단지 분이 '맞는 동네' 표에 서지 않게)
+            item["commute_range_ok"] = {w.label: [min(measures[i]["minutes"][w.label] for i in ok),
+                                                  max(measures[i]["minutes"][w.label] for i in ok)]
+                                        for w in c.workplaces}
         item["weekly_avg_min"] = round(weekly_average(item, c), 1)
         item["misses"], item["miss_score"] = misses(item, c)
         item["fits"] = not item["misses"]
@@ -482,7 +564,9 @@ class Searcher:
 
     def sort_items(self, items):
         c = self.c
-        items.sort(key=lambda d: (not d["fits"], TIER_RANK.get(d.get("evidence"), 3) if d["fits"] else 0,
+        # 학원 구간은 학군을 중시하고 모든 맞는 동네의 수를 얻었을 때만 academy_bands에 있다. 없으면 0이라 순서가 같다.
+        items.sort(key=lambda d: (not d["fits"], tier_of(d) if d["fits"] else 0,
+                                  self.academy_band_of(d) if d["fits"] else 0,
                                   round(d["miss_score"], 1), rank_key(d, c)))
 
 
@@ -510,26 +594,124 @@ def month_label(month: str) -> str:
     return f"{month[:4]}.{month[4:]}"
 
 
+LINE_TAIL = re.compile(r"\s+\S*(?:호선|선)$")
+
+
+def sigungu_of(address: str) -> tuple[str, str] | None:
+    """카카오 주소 '경기 성남시 분당구 …' → ('경기', '성남시 분당구'). 읽을 수 없으면 None."""
+    tokens = (address or "").split()
+    if len(tokens) < 2:
+        return None
+    sido = sido_short(tokens[0])
+    if sido == "세종":
+        return sido, ""
+    rest = tokens[1:]
+    if len(rest) >= 2 and rest[0].endswith("시") and rest[1].endswith("구"):
+        return sido, f"{rest[0]} {rest[1]}"
+    return sido, rest[0]
+
+
+def same_region(item: dict, place: dict) -> bool:
+    return place.get("sigungu") is not None and (sido_short(item.get("sido") or ""), item.get("sigungu") or "") == (
+        place["sido"], place["sigungu"])
+
+
+async def station_lines_near(point, maps) -> dict[str, str]:
+    """자주 가는 곳 근처(500m) 역의 {노선: 역 이름}. 카카오 역 이름은 '역 이름 + 빈칸 + 노선' 꼴이다. 실패하면 빈 값(조각 하나가 빠질 뿐이다)."""
+    category = getattr(maps, "category", None)
+    if category is None:
+        return {}
+    try:
+        data = await category(point, "SW8", STATION_RADIUS_M)
+    except MapError:
+        return {}
+    lines: dict[str, str] = {}
+    for found in data.get("places") or []:
+        name, line = station_parts(found.get("name"))
+        if line and line not in lines:
+            lines[line] = name
+    return lines
+
+
+async def build_places(conditions, workplaces, maps) -> list[dict]:
+    """자주 가는 곳마다 풀린 이름·좌표·시군구·근처 역 노선. 호출은 곳마다 카카오 1회(6시간 캐시)."""
+    out = []
+    for w, point in zip(conditions.workplaces, workplaces, strict=True):
+        region = sigungu_of(getattr(point, "address", "") or "")
+        out.append({"label": w.label, "name": LINE_TAIL.sub("", point.name or w.query).strip() or w.query,
+                    "longitude": point.longitude, "latitude": point.latitude,
+                    "sido": region[0] if region else None, "sigungu": region[1] if region else None,
+                    "station_lines": await station_lines_near(point, maps)})
+    return out
+
+
+def attach_place_values(results, places, conditions):
+    """동네마다 장소까지 직선 km와 자동차 길찾기 링크(링크만 만들고 시간은 재지 않는다)."""
+    for item in results:
+        coords = item["coordinates"]
+        item["distance_km"] = {p["label"]: round(km_between(coords["latitude"], coords["longitude"],
+                                                          p["latitude"], p["longitude"]), 1) for p in places}
+        item["links"]["car"] = [{"label": p["label"], "name": p["name"],
+                                 "url": kakao_car_url(item["name"], coords["latitude"], coords["longitude"],
+                                                      p["name"], p["latitude"], p["longitude"])} for p in places]
+
+
+def absent_regions(results, all_measured, places, conditions) -> list[dict]:
+    """기대한 지역(자주 가는 곳이 있는 시군구)이 결과에 없을 때 그 이유(최대 1건). 통근을 잰 동네 묶음의 값만 쓰고 호출은 없다."""
+    if not results:
+        return []
+    hard = [w for w in conditions.workplaces if w.hard_limit] or list(conditions.workplaces)
+    by_label = {p["label"]: p for p in places}
+    for w in sorted(hard, key=lambda w: -(w.days_per_week or 5)):
+        place = by_label.get(w.label)
+        if not place or place.get("sigungu") is None or any(same_region(item, place) for item in results):
+            continue
+        pool = [d for d in all_measured if same_region(d, place)]
+        if not pool:
+            continue
+        region = place["sigungu"] or place["sido"]
+        reach = [d for d in pool if commute_ok(d, conditions)]
+        base = {"region": region, "place": place["name"], "measured": len(pool)}
+        if not reach:
+            return [{**base, "kind": "commute", "limit_min": w.max_min, "word": move_word({"kind": w.kind})}]
+        if not conditions.budget_given:
+            continue
+        nearest = min(reach, key=lambda d: (d["budget_over_pct"], d["key"]))
+        pct = nearest["budget_over_pct"]
+        if half_up(pct) >= 1:
+            kind = "budget"
+        elif nearest.get("budget_match") and nearest.get("evidence") in SOLID:
+            kind = "rank"   # 통근도 예산도 맞는 동네가 있지만 순위에서 밀렸다
+        else:
+            kind = "thin"   # 예산은 맞지만 예산 안 계약이 적다
+        return [{**base, "kind": kind, "name": nearest["dong"], "over_pct": pct}]
+    return []
+
+
 async def search(conditions: HomeConditions, maps, routes, public, *, now=None, max_regions=10,
                  max_geocode_dongs=40, max_routed_dongs=20, schoolinfo=None):
+    timer = StageTimer()
     raw_conditions = conditions
     conditions, assumptions, arrivals = conditions.normalized(now)
     months = recent_months(now)
-    workplaces, place_notes, place_warnings = await resolve_places(conditions, maps)
+    with timer.stage("places"):
+        workplaces, place_notes, place_warnings = await resolve_places(conditions, maps)
     assumptions = place_notes + assumptions
     unverified: list = []
     searcher = Searcher(conditions, workplaces, arrivals, maps, routes, public, unverified, now)
     top_k = conditions.top_k
     n_places = len(conditions.workplaces)
 
-    plan = await plan_regions(conditions, workplaces, maps, public, max_regions)
+    with timer.stage("regions"):
+        plan = await plan_regions(conditions, workplaces, maps, public, max_regions)
     unverified.extend(plan.errors)
     assumptions += plan.notes
     note = priority_note(conditions)
     if note:
         assumptions.append(note)
     regions = list(plan.first)
-    raw, incomplete_sources = await load_rows(regions, conditions.house_types, months, public, unverified)
+    with timer.stage("rents"):
+        raw, incomplete_sources = await load_rows(regions, conditions.house_types, months, public, unverified)
 
     def build(rows):
         complexes, cleaning = clean_complexes(rows, conditions)
@@ -537,7 +719,8 @@ async def search(conditions: HomeConditions, maps, routes, public, *, now=None, 
 
     complexes, cleaning_stats, dongs = build(raw)
     measured_keys: set[str] = set()
-    await searcher.stage1(dongs, max_geocode_dongs, max_routed_dongs)
+    with timer.stage("stage1"):
+        await searcher.stage1(dongs, max_geocode_dongs, max_routed_dongs)
     measured_keys |= {k for k, st in searcher.state.items() if st["measures"] or st["failed"]}
     by_key = {d["key"]: d for d in dongs}
 
@@ -551,10 +734,9 @@ async def search(conditions: HomeConditions, maps, routes, public, *, now=None, 
 
     prov = evaluated()
     solid_prov = sum(1 for d in prov if d["fits"] and d["evidence"] in SOLID)
-    budget_solid = sum(1 for d in prov if d["budget_match"] and d["evidence"] == "충분")
     second_ring = False
-    # 맞는 동네가 모자라고 통근이 묶는 것이 아니면, 남은 후보 시군구로 한 번 더 넓힌다.
-    if (solid_prov < top_k and budget_solid < top_k and plan.reserve and conditions.house_types is not None):
+    # 맞는 동네가 모자라면, 남은 후보 시군구로 한 번 더 넓힌다.
+    if solid_prov < top_k and plan.reserve and conditions.house_types is not None:
         extra_regions = plan.reserve[:SECOND_RING]
         jobs = len(extra_regions) * len(conditions.house_types) * len(months)
         while extra_regions and not public_room(public, jobs):
@@ -565,7 +747,9 @@ async def search(conditions: HomeConditions, maps, routes, public, *, now=None, 
             second_ring = True
             before = len(regions)
             regions += extra_regions
-            more_rows, more_incomplete = await load_rows(extra_regions, conditions.house_types, months, public, unverified)
+            with timer.stage("rents"):
+                more_rows, more_incomplete = await load_rows(extra_regions, conditions.house_types, months, public,
+                                                             unverified)
             incomplete_sources |= more_incomplete
             raw += more_rows
             complexes, cleaning_stats, dongs = build(raw)
@@ -575,9 +759,34 @@ async def search(conditions: HomeConditions, maps, routes, public, *, now=None, 
             if slots == 5:
                 searcher.reduced.append("2차 확대 경로 조회 자리 10→5")
             slots = max(1, slots * max_routed_dongs // 20)
-            await searcher.stage1(new_dongs, max(1, max_geocode_dongs // 2), slots)
+            with timer.stage("stage1"):
+                await searcher.stage1(new_dongs, max(1, max_geocode_dongs // 2), slots)
             assumptions.append(f"맞는 동네가 적어 탐색 지역을 시군구 {before}곳 → {len(regions)}곳으로 넓혔어요.")
             prov = evaluated()
+    async def rank_by_academy(items) -> bool:
+        """학군 중시: 맞는 동네의 학원 수를 (아직 없으면) 세고, 모두 얻었으면 구간을 정해 True. 하나라도 못 얻으면 구간을 비운다."""
+        fit_items = [d for d in items if d["fits"]]
+        todo = [d for d in fit_items if d["key"] not in searcher.academy]
+        if todo and public_room(public, len(todo)):
+            with timer.stage("academy"):
+                counted = await gather_limited(
+                    [lambda d=d: academy_edu(public, d["coordinates"]["longitude"], d["coordinates"]["latitude"])
+                     for d in todo], LIFE_PARALLEL)
+            for item, info in zip(todo, counted, strict=True):
+                searcher.academy[item["key"]] = info
+        infos = [searcher.academy.get(d["key"]) for d in fit_items]
+        if fit_items and all(info and info["status"] == "verified" for info in infos):
+            searcher.academy_bands = {d["key"]: academy_band(info["count"]) for d, info in zip(fit_items, infos, strict=True)}
+            return True
+        searcher.academy_bands = {}
+        return False
+
+    # 학군 중시면 2단계에 들 동네를 고르기 전에 1단계 맞는 동네(통근 순 앞쪽 ACADEMY_PROV_MAX곳)의 학원 수로 순서를 정한다.
+    # 그래야 통근이 조금 더 걸리는 학원가 동네(예: 강남역 기준 대치동)가 2단계 자리에서 밀려나지 않는다.
+    if conditions.school_focus is True:
+        head = [d for d in prov if d["fits"]][:ACADEMY_PROV_MAX]
+        if await rank_by_academy(head):
+            searcher.sort_items(prov)
     # 2단계: 임시 순위 상위 동네의 대표 단지 2·3번을 마저 잰다
     stage2_n = max(8, top_k + 3)
     per_dong = 3
@@ -589,7 +798,8 @@ async def search(conditions: HomeConditions, maps, routes, public, *, now=None, 
         stage2_n = max(top_k, room // max(1, n_places))
         searcher.reduced.append("2단계 동네 수")
     top = [by_key[d["key"]] for d in prov[:stage2_n]]
-    await searcher.stage2(top, per_dong)
+    with timer.stage("stage2"):
+        await searcher.stage2(top, per_dong)
     stage2_keys = {d["key"] for d in top}
     pool = evaluated(stage2_keys)
     # 보충 한 번: 맞는 동네가 모자라고 2단계에 들지 못한 1단계 임시 맞음 동네가 있으면 최대 4곳을 더 잰다
@@ -597,10 +807,21 @@ async def search(conditions: HomeConditions, maps, routes, public, *, now=None, 
     if solid_now < top_k:
         leftovers = [by_key[d["key"]] for d in prov if d["key"] not in stage2_keys and d["fits"]][:4]
         if leftovers and google_room(routes) >= len(leftovers) * 2 * n_places:
-            await searcher.stage2(leftovers, per_dong)
+            with timer.stage("stage2"):
+                await searcher.stage2(leftovers, per_dong)
             stage2_keys |= {d["key"] for d in leftovers}
             pool = evaluated(stage2_keys)
     all_measured = evaluated()  # 조건 바꾸기 안내 계산용(2단계 전 동네 포함)
+    if conditions.school_focus is True and any(d["fits"] for d in pool):
+        # 2단계 뒤 풀의 맞는 동네 전부로 다시 판정한다(새로 맞게 된 동네만 더 센다). 하나라도 못 얻으면 재정렬하지 않는다.
+        if await rank_by_academy(pool):
+            assumptions.append(ACADEMY_RANK_NOTE)
+        else:
+            assumptions.append(ACADEMY_SKIP_NOTE)
+        searcher.sort_items(pool)
+        for item in pool:
+            if item["key"] in searcher.academy:
+                item["_academy"] = searcher.academy[item["key"]]
     results = pool[:top_k]
     # 6개월 보강: 최종 표의 '참고' 등급 동네만 4~6개월 전 계약을 더 받아 근거를 보강한다
     thin = [d for d in results if d["fits"] and d.get("evidence") == "참고"]
@@ -609,8 +830,9 @@ async def search(conditions: HomeConditions, maps, routes, public, *, now=None, 
         thin_regions = [r for r in regions if r["code"] in {d["region_code"] for d in thin}]
         jobs = len(thin_regions) * len(conditions.house_types) * 3
         if thin_regions and public_room(public, jobs):
-            backfill_rows, extra_incomplete = await load_rows(thin_regions, conditions.house_types,
-                                                              backfill_months(now), public, unverified)
+            with timer.stage("rents"):
+                backfill_rows, extra_incomplete = await load_rows(thin_regions, conditions.house_types,
+                                                                  backfill_months(now), public, unverified)
             incomplete_sources |= extra_incomplete
         elif thin_regions:
             searcher.reduced.append("6개월 보강")
@@ -620,21 +842,56 @@ async def search(conditions: HomeConditions, maps, routes, public, *, now=None, 
             item["price"]["six_month"] = six
             if six["budget_deals"] >= EVIDENCE_SOLID:
                 item["evidence"] = "충분(6개월)"
+                item["strict_solid"] = not conditions.budget_given or six["strict_deals"] >= EVIDENCE_SOLID
         searcher.sort_items(results)
     for rank, item in enumerate(results, 1):
         item["rank"] = rank
         item["complexes"] = item["complexes"][:3]
-    # 귀가 경로: 끝나는 시각을 준 곳만, 최종 동네의 대표 단지 1곳에서 그 시각 출발로 잰다(판정에는 쓰지 않는다)
-    await attach_return_trips(results, conditions, workplaces, routes, unverified)
+    fits = sum(1 for item in results if item["fits"])
+    solid_fits = sum(1 for item in results if item["fits"] and item["evidence"] in SOLID)
 
     async def life_of(item):
         point = ResolvedLocation(name=item["name"], **item["coordinates"], resolution="동네 대표 단지 위치")
         return await collect_life(point, {"sido": item["sido"], "sigungu": item["sigungu"], "code": item.get("region_code")},
-                                  conditions, maps, public, schoolinfo, item.get("_complex_points"))
+                                  conditions, maps, public, schoolinfo, item.get("_complex_points"),
+                                  item.get("_academy"))
 
-    lives = await gather_limited([lambda item=item: life_of(item) for item in results], LIFE_PARALLEL)
+    # 끝 단계 네 가지는 서로의 결과를 읽지 않으므로 함께 돌린다: 귀가 경로는 results에 return_trip만, 생활은 results의
+    # life만 쓰고, 조건 바꾸기는 all_measured·raw만 읽는다. 순서에 따라 글이 달라지지 않게 조회 못 한 항목은 따로 모았다가
+    # 정해진 순서로 합친다.
+    async def return_stage():
+        with timer.stage("return_trips"):
+            await attach_return_trips(results, conditions, workplaces, routes, [])
+
+    async def life_stage():
+        with timer.stage("life"):
+            return await gather_limited([lambda item=item: life_of(item) for item in results], LIFE_PARALLEL)
+
+    async def tradeoff_stage():
+        local: list = []
+        with timer.stage("tradeoffs"):
+            found, empty_found = [], None
+            if results and solid_fits < len(results):
+                found = await compute_tradeoffs(all_measured, conditions, raw_conditions, top_k, raw, regions, months,
+                                                public, local, searcher)
+            if not results:
+                empty_found = await empty_hint(conditions, raw, regions, months, public, local, now, searcher)
+        return found, empty_found, local
+
+    async def places_stage():
+        with timer.stage("stations"):
+            return await build_places(conditions, workplaces, maps)
+
+    outcomes = await asyncio.gather(return_stage(), life_stage(), tradeoff_stage(), places_stage(), return_exceptions=True)
+    for outcome in outcomes:
+        if isinstance(outcome, BaseException):
+            raise outcome
+    lives, (tradeoffs, empty, tradeoff_unverified), places = outcomes[1], outcomes[2], outcomes[3]
+    unverified.extend(tradeoff_unverified)
     for item, life in zip(results, lives, strict=True):
         item["life"] = life
+    attach_place_values(results, places, conditions)
+    absent = absent_regions(results, all_measured, places, conditions)
     failed_months: dict[str, list[str]] = {}
     for u in unverified:
         if u.get("kind") == "fetch":
@@ -647,15 +904,8 @@ async def search(conditions: HomeConditions, maps, routes, public, *, now=None, 
     if school_mode and len(refine) < 3 and any(
             set(((item.get("life") or {}).get("school") or {}).get("plan") or {}) == {"elem_line"} for item in results):
         refine.append("아이 계획이나 아이 시기를 적으면 통학구역 학교의 학생 수와 중학교군도 보여 드려요.")
-    fits = sum(1 for item in results if item["fits"])
-    solid_fits = sum(1 for item in results if item["fits"] and item["evidence"] in SOLID)
+    strict_fits = sum(1 for item in results if item["fits"] and item["evidence"] in SOLID and item.get("strict_solid", True))
     exclusions = exclusion_totals(complexes, conditions)
-    tradeoffs, empty = [], None
-    if results and solid_fits < len(results):
-        tradeoffs = await compute_tradeoffs(all_measured, conditions, raw_conditions, top_k, raw, regions, months,
-                                            public, unverified, searcher)
-    if not results:
-        empty = await empty_hint(conditions, raw, regions, months, public, unverified, now, searcher)
     for item in [*all_measured, *results]:  # 내부 계산용 값(_로 시작)은 응답에 싣지 않는다
         for key in [k for k in item if k.startswith("_")]:
             item.pop(key)
@@ -663,8 +913,10 @@ async def search(conditions: HomeConditions, maps, routes, public, *, now=None, 
         "status": ("ok" if solid_fits and not unverified and not incomplete_sources
                    else "partial" if results else "no_candidates"),
         "assumptions": assumptions, "conditions": conditions.model_dump(mode="json"), "months": months,
-        "results": results, "fits_count": fits, "solid_fits_count": solid_fits, "unverified": unverified,
+        "results": results, "fits_count": fits, "solid_fits_count": solid_fits, "strict_fits_count": strict_fits,
+        "unverified": unverified,
         "tradeoffs": tradeoffs, "empty_hint": empty, "place_warnings": place_warnings,
+        "places": places, "absent": absent,
         "what_if": what_if(all_measured, conditions), "refine": refine,
         "budget_given": conditions.budget_given,
         "stats": {"regions": len(regions), "reachable_regions": plan.reachable_count or len(regions),
@@ -675,7 +927,8 @@ async def search(conditions: HomeConditions, maps, routes, public, *, now=None, 
                   **cleaning_stats, **exclusions,
                   "kakao_calls": maps.calls, "google_calls": routes.calls, "google_elements": routes.elements,
                   "google_cache_hits": getattr(routes, "cache_hits", 0),
-                  "public_calls": public.calls, "public_cache_hits": public.cache_hits},
+                  "public_calls": public.calls, "public_cache_hits": public.cache_hits,
+                  "public_stale_used": getattr(public, "stale_used", 0)},
         "regions": regions,
         "coverage": {"bounded_search": True, "source_pagination_complete": not incomplete_sources,
                      "max_regions": max_regions, "max_routed_dongs": max_routed_dongs,
@@ -684,7 +937,7 @@ async def search(conditions: HomeConditions, maps, routes, public, *, now=None, 
             "동네 시세는 최근 3개월 같은 크기·거래유형의 신규 신고계약 분포이며 현재 매물·호가·입주 가능 여부가 아닙니다.",
             "실거래 신고 지연·정정이 있을 수 있고, 계약 유형이 비어 있는 자료는 신규로 추정하지 않고 제외했습니다.",
             "통근은 동네 대표 단지 1~3곳에서 Google Routes 지정 도착 시각 예상시간으로 각각 잰 값이며 동네 안 위치에 따라 다릅니다.",
-            "생활 시설 반경은 대표 단지에서의 직선거리입니다. 초등학교 도보 분은 참고 추정이며 배정 학교가 아닙니다.",
+            "생활 시설 반경은 대표 단지에서의 직선거리입니다. 학원 수는 업종 등록 기준이며 실제 영업 여부와 배정 학교는 따로 확인해야 합니다.",
         ],
         "attribution": ("통근: Google Maps / 주소·시설: Kakao Local / 실거래·병의원·상권: 각 공공데이터 제공기관"
                         + (" / 통학구역·학교군: 한국교육시설안전원 학구도 / 학교 현황: 학교알리미(한국교육학술정보원)"
@@ -693,7 +946,17 @@ async def search(conditions: HomeConditions, maps, routes, public, *, now=None, 
         "rules_version": RULES_VERSION,
     }
     attach_burden(result, conditions.assets_man)
-    result["report_markdown"] = render(result)
+    # 요약이 쓰는 값: 사용자가 직접 준 값, 기본값이 아닌 알림, 다시 찾기 문장
+    result["given"] = build_given(raw_conditions)
+    # 지도 링크 필터는 사용자가 직접 준 조건만 쓴다(서버가 가정한 주택 유형·면적은 걸지 않는다)
+    attach_naver_links(results, link_conditions(conditions, raw_conditions))
+    result["notes"] = build_notes(raw_conditions, place_notes, plan.notes, note)
+    result["resume_line"] = resume_line(result["conditions"], result["given"])
+    with timer.stage("render"):
+        result["report_markdown"] = render(result)
+        result["summary_markdown"] = render_summary(result)
+    result["stats"]["ms"] = timer.done()
+    log.info("search stage ms: %s", result["stats"]["ms"])
     return result
 
 

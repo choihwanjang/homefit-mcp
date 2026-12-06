@@ -305,6 +305,9 @@ class SingleMaps:
 
 
 class NoPublic:
+    async def academy_count(self, longitude, latitude):
+        return {"count": 120, "complete": True, "retrieved_at": "x"}
+
     async def stores(self, *args):
         return {"items": [], "complete": True, "retrieved_at": "x"}
 
@@ -557,6 +560,9 @@ class FakePublic:
                  "buildYear": "2012"} for n in range(5)]
         return {"items": rows if month == "202611" else [], "complete": True, "retrieved_at": NOW.isoformat()}
 
+    async def academy_count(self, longitude, latitude):
+        return {"count": 120, "complete": True, "retrieved_at": NOW.isoformat()}
+
     async def stores(self, *args):
         return {"items": [], "complete": True, "retrieved_at": NOW.isoformat()}
 
@@ -577,13 +583,13 @@ def conditions(**extra):
 def test_family_report_uses_zone_school_instead_of_kakao_search(tmp_path, monkeypatch):
     standard_db(tmp_path, monkeypatch)
     cache = facts_cache(tmp_path, {"E1": {**elementary_payload(REAL_ELEMENTARY), **care_payload(REAL_CARE)}}, region="11000")
-    result, maps = run_search(conditions(household="가족", family={"stage": "초등"}), SchoolInfo("", cache))
+    result, maps = run_search(conditions(household="가족", family={"stage": "초등"}, house_types=["아파트"]), SchoolInfo("", cache))
     assert result["results"] and "SC4" not in maps.codes
     report = result["report_markdown"]
-    assert "통학구역 아름초 약 " in report and "## 학교 (통학구역 자료 2026.09 · 학교알리미 2026년 공시 기준)" in report
+    assert "통학구역 아름초(학급당 22.9명)" in report and "- 학교 (단지0 기준)" in report
+    assert "초등학교: 아름초등학교, 걸어서 약 " in report
     assert "중학교: 구리 제1학교군 4곳 가운데 배정돼요" in report
-    assert report.index("## 학교") > report.index("## 동네별 시세 예시와 매물 확인") < report.index("## 동네 둘러볼 때 확인할 점")
-    assert report.index("## 학교") < report.index("## 동네 둘러볼 때 확인할 점")
+    assert report.index("### 1. ") < report.index("- 학교 (") < report.index("- 확인할 점") < report.index("## 가정한 것")
     assert "학교까지 걷는 시간은 직선거리 어림값이라" not in report   # 절 머리로 올라갔다
     assert "한국교육시설안전원 학구도(2026.09 기준)" in report and "학교알리미(한국교육학술정보원) 2026년 공시" in report
     assert "학교알리미(한국교육학술정보원)" in result["attribution"]
@@ -595,7 +601,7 @@ def test_newlywed_report_has_one_line_and_no_school_section(tmp_path, monkeypatc
     standard_db(tmp_path, monkeypatch)
     result, maps = run_search(conditions(household="신혼"))
     report = result["report_markdown"]
-    assert "통학구역 아름초 약 " in report and "## 학교" not in report and "SC4" not in maps.codes
+    assert "통학구역 아름초 약 " in report and "- 학교" not in report and "SC4" not in maps.codes   # 생활 줄의 한 조각
     assert "아이 계획이나 아이 시기를 적으면 통학구역 학교의 학생 수와 중학교군도 보여 드려요." in report
 
 
@@ -623,10 +629,10 @@ def test_without_zone_data_runs_exactly_as_before(tmp_path, monkeypatch):
     monkeypatch.setenv("HOMEFIT_SCHOOL_ZONES_PATH", str(tmp_path / "없음.sqlite3"))
     schools.reset_for_tests()
     result, maps = run_search(conditions(household="가족", family={"stage": "초등"}))
-    assert "SC4" in maps.codes and "elementary" in result["results"][0]["life"]
+    assert "SC4" not in maps.codes and "elementary" not in result["results"][0]["life"]   # 가까운 학교 방식은 없앴다
     assert "school" not in result["results"][0]["life"] and "## 학교" not in result["report_markdown"]
     assert "학구도" not in result["attribution"] and "학교알리미" not in result["report_markdown"]
-    assert result["rules_version"] == 4
+    assert result["rules_version"] == 8
 
 
 def test_server_info_reports_school_state(tmp_path, monkeypatch):
@@ -635,7 +641,7 @@ def test_server_info_reports_school_state(tmp_path, monkeypatch):
     schools.reset_for_tests()
     monkeypatch.delenv("SCHOOLINFO_API_KEY", raising=False)
     info = server.get_server_info()
-    assert info["version"] == "0.5.5" and info["keys_configured"]["schoolinfo"] is False
+    assert info["version"] == "0.7.0" and info["keys_configured"]["schoolinfo"] is False
     assert info["school_zones"]["loaded"] is False
     standard_db(tmp_path, monkeypatch)
     monkeypatch.setenv("SCHOOLINFO_API_KEY", "x")
@@ -857,7 +863,7 @@ def test_attribution_includes_school_sources_only_when_school_data_was_used(tmp_
     standard_db(tmp_path, monkeypatch)
     used, _ = run_search(conditions(household="가족", family={"stage": "초등"}))
     assert "한국교육시설안전원" in used["attribution"] and "학교알리미" in used["attribution"]
-    assert render(used).count("## 학교") == 1
+    assert render(used).count("- 학교 (") == 1
 
 
 # ===========================================================================
@@ -1212,7 +1218,7 @@ def test_search_finishes_with_zone_schools_even_when_schoolinfo_hangs(tmp_path, 
                       transport=httpx.MockTransport(roster_handler({}, pause=30)))
     result, _ = run_search(conditions(household="가족", family={"stage": "초등"}), info)
     report = result["report_markdown"]
-    assert result["results"] and "## 학교" in report and "아름초등학교" in report and "통학구역 아름초" in report
+    assert result["results"] and "- 학교 (" in report and "아름초등학교" in report and "통학구역 아름초" in report
     assert GAP_FAILED in report and not server.settled(result)
 
 
@@ -1264,3 +1270,14 @@ def test_link_check_reports_rates_per_region_and_unread_addresses(tmp_path, monk
     assert result["by_region"]["41310"] == [2, 1]   # 구리시 초등 2곳 중 아름초만 이어졌다
     assert result["unknown_names"]["경기도 화성시"] == 1
     assert {s["name"] for s in result["unlinked"]} >= {"늘봄초등학교", "해오름초등학교"}
+
+
+def test_no_rank_words_in_academy_texts():
+    from homefit.brief import ACADEMY_REFERENCE, academy_note, academy_piece
+    from homefit.home_search import ACADEMY_RANK_NOTE, ACADEMY_SKIP_NOTE
+    life = {"academy_edu_1km": {"status": "verified", "count": 476, "complete": True}}
+    texts = [academy_note(0), academy_piece({"life": life}, True), ACADEMY_RANK_NOTE, ACADEMY_SKIP_NOTE]
+    assert ACADEMY_REFERENCE == (("대치역", 861), ("신림역", 89))
+    for word in ("순위", "명문", "우수", "좋은 학군", "등급", "점수", "%"):
+        for text in texts:
+            assert word not in text, (word, text)

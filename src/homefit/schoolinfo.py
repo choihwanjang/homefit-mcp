@@ -9,9 +9,9 @@
     apiType 09  초등 학급·학생 수        COL_S_SUM(전교생) COL_C_SUM(학급 수) COL_SUM(학급당 학생 수)
     apiType 59  방과후학교·돌봄교실       ECC_PM_*(오후돌봄) ECC_DINNR_*(저녁돌봄)  (ECC = 초등돌봄교실)
     apiType 62  중등 학급·학생 수        COL_FGR_SUM('940(15)' = 전교생(특수 15)) AVG_FGR_SUM(학급당 학생 수)
-- 졸업생 진로(진학처별 인원)는 apiType 22·64에 COL_n 열로 오지만 열 번호의 뜻을 문서 없이는 알 수 없어
-  GRADUATE_SPEC을 비워 두었다. 비어 있으면 서버는 그 줄을 내지 않는다(추측한 이름을 붙이지 않는다).
-  채우는 방법은 builder/server_changes.md의 v0.5.0 장과 tools/schoolinfo_columns.py에 있다.
+- apiType 22·64는 졸업생 진로가 아니라 직위별·자격종별 교원 현황이다(2026-12 확인). 졸업생 진로(진학처별 인원)는
+  어느 apiType인지 아직 모르므로 GRADUATE_SPEC을 비워 두었다. 비어 있으면 서버는 그 줄을 내지 않는다(추측한 이름을 붙이지 않는다).
+  열 뜻을 찾는 방법은 tools/schoolinfo_columns.py에 있다.
 """
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ API_MIDDLE = "62"
 APIS_BY_LEVEL = {"초": (API_BASIC, API_ELEMENTARY, API_CARE), "중": (API_BASIC, API_MIDDLE)}
 
 # 졸업생 진로. 열 번호의 뜻이 확인된 뒤에 아래 모양으로 채운다(빈 값이면 기능이 꺼진다).
-#   {"api_type": "22", "total": "COL_S", "groups": [("일반고", ["COL_4"]), ("특성화고", ["COL_3"]), ...]}
+#   {"api_type": "<확인된 번호>", "total": "COL_S", "groups": [("일반고", ["COL_4"]), ("특성화고", ["COL_3"]), ...]}
 # groups의 이름은 보고서에 그대로 나가므로 공시 용어 그대로 쓴다.
 GRADUATE_SPEC: dict | None = None
 

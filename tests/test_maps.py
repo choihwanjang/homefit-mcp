@@ -120,3 +120,29 @@ async def test_auth_rejection_keeps_kakao_reason_without_the_key():
     assert "private-secret" not in json.dumps(detail)
     from homefit.report import render_error
     assert "진단 코드: kakao HTTP 401" in render_error(detail)
+
+
+async def test_address_search_keeps_the_exact_match_among_same_lot_numbers():
+    def handler(request):
+        if "address.json" in request.url.path:
+            return httpx.Response(200, json={"meta": {"total_count": 2}, "documents": [
+                {"address_name": "경기 용인시 기흥구 지곡동 570", "x": "127.12", "y": "37.25"},
+                {"address_name": "경기 용인시 기흥구 보라동 570", "x": "127.11", "y": "37.26"}]})
+        return httpx.Response(200, json={"documents": []})
+    async with KakaoMaps("secret", transport=httpx.MockTransport(handler)) as maps:
+        point = await maps.resolve(Location(name="경기도 용인시 기흥구 보라동 570"))
+    assert (point.longitude, point.latitude) == (127.11, 37.26)
+    assert point.address == "경기 용인시 기흥구 보라동 570"
+
+
+async def test_address_search_without_exact_match_still_falls_back_to_place_search():
+    def handler(request):
+        if "address.json" in request.url.path:
+            return httpx.Response(200, json={"meta": {"total_count": 2}, "documents": [
+                {"address_name": "경기 광주시 목현동 300", "x": "127.2", "y": "37.4"},
+                {"address_name": "경기 광주시 회덕동 300", "x": "127.3", "y": "37.4"}]})
+        return httpx.Response(200, json={"documents": []})
+    async with KakaoMaps("secret", transport=httpx.MockTransport(handler)) as maps:
+        with pytest.raises(MapError) as error:
+            await maps.resolve(Location(name="경기도 광주시 탄벌동 300"))
+    assert error.value.code == "LOCATION_NOT_FOUND"

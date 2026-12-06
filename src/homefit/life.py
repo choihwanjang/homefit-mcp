@@ -54,23 +54,28 @@ def shown_shops(conditions):
     return ["반찬", "정육", "청과"] if education_plan(conditions) else ["코인세탁", "헬스"]
 
 
-CLOSED_SCHOOL = ("휴교", "폐교")
+ACADEMY_SOURCE = "https://www.data.go.kr/data/15012005/openapi.do"
+ACADEMY_BASIS = "대표 단지 반경 1km 입시·교과학원 등록 수·업종 등록 기준·실제 영업 여부 미검증"
 
 
-def nearest_school(result, word):
-    # 카카오는 문 닫은 학교를 '○○초등학교 (휴교)'처럼 이름에 적어 준다. 다닐 수 없는 학교는 뺀다.
-    places = [p for p in result["schools_1km"].get("places", [])
-              if word in p["name"] and not any(closed in p["name"] for closed in CLOSED_SCHOOL)]
-    if not places:
-        return {"status": "unverified", "reason": f"반환된 학교 후보에서 {word}를 확인하지 못했습니다."}
-    closest = min(places, key=lambda p: p["straight_distance_m"])
-    return {**closest, "walk_min_estimate": round(closest["straight_distance_m"] / 67, 1),
-            "basis": "직선거리÷67m/분의 참고 추정·보행경로와 배정 학교 아님"}
+async def academy_edu(public, longitude, latitude) -> dict:
+    """반경 1km 입시·교과학원 수(소상공인시장진흥공단 상가정보). 못 받으면 unverified로 두고 검색은 이어 간다
+    (순위에도 쓰지 않는다). 같은 점은 30일 보관한 값을 쓰므로 호출은 거의 없다."""
+    try:
+        data = await public.academy_count(longitude, latitude)
+    except MapError as error:
+        return {"status": "unverified", "error": error.as_dict(), "radius_m": 1000}
+    out = {"status": "verified" if data["complete"] else "partial", "count": data["count"], "complete": data["complete"],
+           "radius_m": 1000, "retrieved_at": data["retrieved_at"], "source_url": ACADEMY_SOURCE, "basis": ACADEMY_BASIS}
+    if data.get("stale"):
+        out["stale"] = True
+    return out
 
 
-async def collect_life(center, region, conditions, maps, public, schoolinfo=None, complexes=None):
+async def collect_life(center, region, conditions, maps, public, schoolinfo=None, complexes=None, academy=None):
     """complexes: 대표 단지 좌표 [{name, longitude, latitude}] (첫째가 기준 단지). 통학구역 찾기에 쓴다.
-    schoolinfo: 학교알리미 공시 값 읽기(SchoolInfo). 둘 다 없어도 동작한다."""
+    schoolinfo: 학교알리미 공시 값 읽기(SchoolInfo). academy: 순위를 정하며 이미 센 입시·교과학원 수(없으면 여기서 센다).
+    모두 없어도 동작한다."""
     result = {}
     async def category(name, code, radius, query=None):
         try:
@@ -106,21 +111,17 @@ async def collect_life(center, region, conditions, maps, public, schoolinfo=None
     if plan:
         if "daycare" in plan:
             await category("daycare_500m", "PS3", 500)
-        if "academy" in plan:
-            await category("academy_1km", "AC5", 1000)
         zones = school_data.get_zone_db() if plan & {"elementary", "middle"} else None
         school_plan = school_data.school_plan(conditions, plan) if zones else {}
         if zones and school_plan:
-            # 통학구역 자료가 있으면 카카오로 가까운 학교를 찾지 않는다(통학구역과 다를 수 있다). 외부 호출 없음.
+            # 통학구역 자료로만 학교를 보여 준다(가까운 학교를 카카오로 찾지 않는다). 외부 호출 없음.
             points = complexes or [{"name": getattr(center, "name", ""), "longitude": center.longitude,
                                     "latitude": center.latitude}]
             result["school"] = await school_data.school_summary(zones, points, school_plan, region.get("code"), schoolinfo)
-        elif plan & {"elementary", "middle"}:
-            await category("schools_1km", "SC4", 1000)
-            if "elementary" in plan:
-                result["elementary"] = nearest_school(result, "초등학교")
-            if "middle" in plan:
-                result["middle_school"] = nearest_school(result, "중학교")
+    # 학원 수: 학군 중시를 말했거나(순위에 쓴다) 신혼·가족의 학원 항목일 때만. 1인가구는 부르지 않는다.
+    if getattr(conditions, "school_focus", None) is True or "academy" in plan:
+        result["academy_edu_1km"] = academy if academy is not None else await academy_edu(
+            public, center.longitude, center.latitude)
     if "pediatrics" in plan:
         # 개수·거리는 카카오 장소(구 경계와 무관), 일요일 진료는 공공 병의원 진료시간으로 본다.
         await around("pediatrics_map", "HP8", query="소아청소년과")

@@ -70,6 +70,14 @@ def evidence_tier(count: int) -> str:
     return "충분" if count >= EVIDENCE_SOLID else "참고"
 
 
+def deal_day(row: dict) -> str | None:
+    """계약일 'YYYY-MM-DD'. 응답에 연·월·일이 없거나 읽을 수 없으면 None."""
+    try:
+        return f"{int(row['dealYear']):04d}-{int(row['dealMonth']):02d}-{int(row['dealDay']):02d}"
+    except (KeyError, ValueError, TypeError):
+        return None
+
+
 def clean_complexes(raw: list[dict], conditions: HomeConditions):
     groups = defaultdict(list)
     stats = {"raw_records": len(raw), "duplicates_removed": 0, "renewals_removed": 0, "unknown_contract_removed": 0,
@@ -132,7 +140,7 @@ def clean_complexes(raw: list[dict], conditions: HomeConditions):
             "budget_match": bool(matching), "dong": dong,
             "restricted": None if no_unit else restricted_kind(name), "no_area": no_unit,
             "_deals": [{"deposit": d["_deposit"], "rent": d["_rent"], "month": d["_month"],
-                        "retrieved_at": d["_retrieved_at"]} for d in valid],
+                        "day": deal_day(d), "retrieved_at": d["_retrieved_at"]} for d in valid],
             "price": {
                 "deal": conditions.deal, "unit": "만원", "median_man": median(prices), "min_man": min(prices),
                 "max_man": max(prices), "new_deals": len(valid), "budget_matching_deals": len(matching),
@@ -159,14 +167,34 @@ def deposit_cap(conditions: HomeConditions) -> float | None:
     """월세에서 이 보증금(만원)을 넘으면 예산 밖. 보증금 예산을 말하지 않았거나 전세면 상한이 없다."""
     if conditions.deal == "전세" or conditions.deposit_max_man is None:
         return None
+    if getattr(conditions, "deposit_strict", None):   # 보증금 상한을 엄격히 보면 상한 그대로가 한도다
+        return conditions.deposit_max_man
     return max(conditions.deposit_max_man * DEPOSIT_STRETCH, conditions.deposit_max_man + DEPOSIT_STRETCH_MIN_MAN)
+
+
+def rent_extra_for(deposit: float, deposit_max_man: float | None) -> float:
+    """보증금이 상한을 넘은 만큼을 연 5%로 바꾼 월 부담 추가분(만원). 조건 dict에서도 쓴다."""
+    if deposit_max_man is None:
+        return 0.0
+    return max(0.0, deposit - deposit_max_man) * DEPOSIT_TO_RENT_RATE / 12
 
 
 def rent_extra(deposit: float, conditions: HomeConditions) -> float:
     """보증금이 예산을 넘은 만큼을 연 5%로 바꾼 월 부담 추가분(만원)."""
-    if conditions.deposit_max_man is None:
-        return 0.0
-    return max(0.0, deposit - conditions.deposit_max_man) * DEPOSIT_TO_RENT_RATE / 12
+    return rent_extra_for(deposit, conditions.deposit_max_man)
+
+
+def rent_per_1000_man() -> float:
+    """보증금 1,000만을 더 낼 때 환산한 월세(만원). 요약 설명에 쓴다(5%면 4.2)."""
+    return 1000 * DEPOSIT_TO_RENT_RATE / 12
+
+
+def monthly_medians(deals: list[dict], price_field: str) -> list[dict]:
+    """달마다 {'month': '2026-09', 'n', 'median_man'}. 오래된 달부터."""
+    by_month: dict[str, list[float]] = defaultdict(list)
+    for d in deals:
+        by_month[d["month"]].append(d[price_field])
+    return [{"month": f"{m[:4]}-{m[4:]}", "n": len(v), "median_man": median(v)} for m, v in sorted(by_month.items())]
 
 
 def uncapped_ratio(deposit: float, rent: float, conditions: HomeConditions) -> float:
@@ -191,6 +219,14 @@ def budget_ratio(deposit: float, rent: float, conditions: HomeConditions) -> flo
     if cap is not None and deposit > cap:
         return max(ratio, deposit / cap)
     return ratio
+
+
+def strict_ok(deposit: float, rent: float, conditions: HomeConditions) -> bool:
+    """말한 상한을 환산 없이 그대로 지키는 계약인가. 월세는 보증금·월세가 각자 상한 이하, 전세는 예산 안."""
+    if conditions.deal == "전세":
+        return budget_ratio(deposit, rent, conditions) <= 1
+    return ((conditions.deposit_max_man is None or deposit <= conditions.deposit_max_man)
+            and (conditions.rent_max_man is None or rent <= conditions.rent_max_man))
 
 
 def is_capped_out(deposit: float, rent: float, conditions: HomeConditions) -> bool:
@@ -261,6 +297,7 @@ def complex_row(c: dict, conditions: HomeConditions) -> dict:
     row = {"name": c["name"], "address": c["address"], "build_year": c["build_year"],
            "median_man": c["price"]["median_man"], "deals": c["price"]["new_deals"], "house_type": c["house_type"],
            "budget_deals": len(in_budget),
+           "budget_strict_deals": sum(1 for d in in_budget if strict_ok(d["deposit"], d["rent"], conditions)),
            "budget_median_man": median(d[price_field] for d in in_budget) if in_budget else None}
     if conditions.deal != "전세":
         deal = representative_deal(c["_deals"], conditions)
@@ -304,6 +341,10 @@ def group_dongs(complexes: list[dict], conditions: HomeConditions) -> list[dict]
         first = open_items[0]
         budget_match = cheap_quarter <= 1
         evidence_n = len(matching)
+        strict_n = sum(1 for d in matching if strict_ok(d["deposit"], d["rent"], conditions))
+        # 예산을 말하지 않았으면 가를 것이 없다. 예산을 말했으면 상한 그대로 맞는 계약이 충분히 있어야 '상한 그대로 맞음'이다.
+        strict_solid = True if not conditions.budget_given else budget_match and strict_n >= EVIDENCE_SOLID
+        example = representative_deal(deals, conditions) if conditions.deal != "전세" else None
         restricted_deals = [d for item in restricted_items for d in item["_deals"]]
         restricted_names = sorted({c["name"] for c in restricted_items},
                                   key=lambda n: (-sum(len(c["_deals"]) for c in restricted_items if c["name"] == n), n))
@@ -323,7 +364,12 @@ def group_dongs(complexes: list[dict], conditions: HomeConditions) -> list[dict]
             "restricted_low_man": min((d[price_field] for d in restricted_deals), default=None),
             "restricted_high_man": max((d[price_field] for d in restricted_deals), default=None),
             "detached_excluded_deals": sum(len(c["_deals"]) for c in detached_items),
-            "deposit_capped_deals": capped_n,
+            "deposit_capped_deals": capped_n, "budget_strict_deals": strict_n,
+            "example_deposit_man": None if example is None else example["deposit"],
+            "example_rent_man": None if example is None else example["rent"],
+            # 가장 최근 계약일과(전세만) 달마다 가운데 값. 이미 받은 계약에서 센 값이다.
+            "latest_deal": max((d["day"] for d in deals if d.get("day")), default=None),
+            "monthly": monthly_medians(deals, "deposit") if conditions.deal == "전세" else None,
         }
         if matching:
             match_low, match_high = spread([d[price_field] for d in matching]) if len(matching) >= 4 else (
@@ -339,6 +385,7 @@ def group_dongs(complexes: list[dict], conditions: HomeConditions) -> list[dict]
             "budget_over_pct": 0.0 if budget_match else round((cheap_quarter - 1) * 100, 1),
             "cheap_quarter_capped": cheap_capped, "cheap_quarter_deposit_man": cheap_deposit,
             "evidence_n": evidence_n, "evidence": evidence_tier(evidence_n) if budget_match else None,
+            "strict_solid": strict_solid,
             "complexes": [keys[c["key"]] for c in order],
             "price": price,
             "_deals": deals,
@@ -351,5 +398,6 @@ def merge_backfill(dong: dict, extra: dict | None, conditions: HomeConditions) -
     price_field = "deposit" if conditions.deal == "전세" else "rent"
     deals = dong["_deals"] + (extra["_deals"] if extra else [])
     in_budget = [d for d in deals if budget_ratio(d["deposit"], d["rent"], conditions) <= 1]
-    return {"deals": len(deals), "budget_deals": len(in_budget), "months": 6,
+    strict = [d for d in in_budget if strict_ok(d["deposit"], d["rent"], conditions)]
+    return {"deals": len(deals), "budget_deals": len(in_budget), "strict_deals": len(strict), "months": 6,
             "median_man": median(d[price_field] for d in (in_budget or deals))}

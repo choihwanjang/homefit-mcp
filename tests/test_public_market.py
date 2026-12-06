@@ -1,3 +1,4 @@
+import json
 from urllib.parse import parse_qs
 
 import httpx
@@ -283,3 +284,171 @@ def test_misses_wording_when_the_cheap_quarter_is_held_back_by_the_deposit_cap()
     plain = {**capped, "cheap_quarter_capped": False, "cheap_quarter_deposit_man": None}
     assert misses(capped, cond)[0] == ["보증금이 예산보다 많이 높음(싼 쪽 1/4 계약의 보증금 1억 3,000만)"]
     assert misses(plain, cond)[0] == ["예산 조금 넘음(싼 쪽 1/4 계약도 월 부담이 30% 높음)"]
+
+
+# v0.6.0 보증금 상한 말한 그대로(엄격)와 환산, 동네 대표 계약
+# ---------------------------------------------------------------------------
+def three_deals(cond):
+    return clean_complexes([row(name="가단지", deposit="900", rent="50"), row(name="가단지", deposit="1000", rent="55"),
+                            row(name="가단지", deposit="1800", rent="45"), row(name="나단지", deposit="1900", rent="40")], cond)[0]
+
+
+def test_strict_count_separates_deals_within_both_caps():
+    cond = wolse()
+    price = group_dongs(three_deals(cond), cond)[0]["price"]
+    assert price["budget_matching_deals"] == 4 and price["budget_strict_deals"] == 2
+
+
+def test_strict_solid_dong_ranks_above_converted_fit():
+    from homefit.home_search import tier_of
+    solid = {"evidence": "충분", "strict_solid": True}
+    converted = {"evidence": "충분", "strict_solid": False}
+    six = {"evidence": "충분(6개월)"}
+    thin = {"evidence": "참고"}
+    assert [tier_of(x) for x in (solid, converted, six, thin)] == [0, 1, 0, 2]
+
+
+def test_deposit_strict_true_makes_over_deposit_deals_out_of_budget():
+    from homefit.market import deposit_cap
+    cond = wolse(deposit_strict=True)
+    assert deposit_cap(cond) == 1000
+    price = group_dongs(three_deals(cond), cond)[0]["price"]
+    assert price["budget_matching_deals"] == 2
+    assert any("보증금이 상한 이하" in text for text in cond.normalized()[1]) or "보증금이 상한 이하" in " ".join(
+        HomeConditions(workplaces=[{"query": "강남역"}], deal="월세", deposit_max_man=1000, rent_max_man=60,
+                       deposit_strict=True).normalized()[1])
+
+
+def test_dong_example_deal_is_one_real_contract():
+    cond = wolse()
+    price = group_dongs(three_deals(cond), cond)[0]["price"]
+    deals = {(900, 50), (1000, 55), (1800, 45), (1900, 40)}
+    assert (price["example_deposit_man"], price["example_rent_man"]) in deals
+
+
+def test_jeonse_strict_equals_matching():
+    cond = HomeConditions(workplaces=[{"query": "강남역"}], deal="전세", deposit_max_man=40000, house_types=["아파트"],
+                          area_m2=(55, 62)).normalized()[0]
+    complexes, _ = clean_complexes([row(deposit="30,000"), row(deposit="35,000"), row(deposit="45,000")], cond)
+    price = group_dongs(complexes, cond)[0]["price"]
+    assert price["budget_strict_deals"] == price["budget_matching_deals"] == 2
+
+
+def test_first_ring_is_the_same_with_and_without_region_index():
+    from types import SimpleNamespace
+
+    from homefit.regions import FIRST_RING, order_candidates
+
+    class Index:
+        def region_status(self, codes, *args):
+            return {code: ("over" if int(code) % 2 else "ok") for code in codes}
+
+    conditions = HomeConditions(workplaces=[{"query": "강남역"}], deal="전세", deposit_max_man=40000, house_types=["아파트"])
+    place = SimpleNamespace(label="직장 1")
+    places = [(place, SimpleNamespace(latitude=37.50, longitude=127.03), 60)]
+    candidates = [{"code": f"{n:05d}", "lat": 37.50 + n * 0.02, "lon": 127.03, "radius_km": 3} for n in range(FIRST_RING + 4)]
+    plain, plain_reserve, _ = order_candidates(candidates, conditions, places, object())
+    indexed, indexed_reserve, used = order_candidates(candidates, conditions, places, Index())
+    assert used and [r["code"] for r in plain] == [r["code"] for r in indexed] == [f"{n:05d}" for n in range(FIRST_RING)]
+    assert {r["code"] for r in plain_reserve} == {r["code"] for r in indexed_reserve}
+
+
+# ---------------------------------------------------------------------------
+# 반경 1km 입시·교과학원 수 (소분류 코드 필터 + totalCount)
+# ---------------------------------------------------------------------------
+def academy_json(total, code="P10501"):
+    body = {"response": {"header": {"resultCode": "00"},
+                         "body": {"items": [{"indsSclsCd": code, "indsSclsNm": "입시·교과학원"}] if total else [],
+                                  "totalCount": total}}}
+    return json.dumps(body).encode()
+
+
+async def test_academy_count_filters_by_small_class_code_and_reads_total_count_only(tmp_path):
+    seen = []
+
+    def handler(request):
+        seen.append(dict(request.url.params))
+        return httpx.Response(200, content=academy_json(601))
+    async with PublicData("k", PublicCache(tmp_path / "c.sqlite3"), transport=httpx.MockTransport(handler)) as api:
+        data = await api.academy_count(127.04951, 37.49462)
+    assert data["count"] == 601 and data["complete"] and not data["from_cache"]
+    assert len(seen) == 1
+    params = seen[0]
+    assert params["indsSclsCd"] == "P10501" and params["numOfRows"] == "1" and params["radius"] == "1000"
+    assert "indsLclsCd" not in params and params["type"] == "json"
+    assert (params["cx"], params["cy"]) == ("127.05", "37.495")   # 소수 3자리로 맞춘 좌표
+
+
+async def test_academy_count_rejects_an_answer_that_ignored_the_filter(tmp_path):
+    def handler(request):
+        return httpx.Response(200, content=academy_json(1140, code="P10603"))   # 다른 소분류가 섞여 옴
+    async with PublicData("k", PublicCache(tmp_path / "c.sqlite3"), transport=httpx.MockTransport(handler)) as api:
+        with pytest.raises(MapError) as error:
+            await api.academy_count(127.0, 37.5)
+    assert not error.value.fatal
+
+
+async def test_academy_count_caches_only_the_derived_value_and_shares_rounded_points(tmp_path):
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        return httpx.Response(200, content=academy_json(476))
+    cache = PublicCache(tmp_path / "c.sqlite3")
+    async with PublicData("k", cache, transport=httpx.MockTransport(handler)) as api:
+        first = await api.academy_count(127.0001, 37.5004)
+        second = await api.academy_count(127.0003, 37.4996)   # 같은 3자리 점
+        assert second["from_cache"] and second["count"] == 476 and len(calls) == 1 and api.cache_hits == 1
+        await api.academy_count(127.002, 37.5)
+        assert len(calls) == 2
+    with cache.connect() as db:
+        payloads = [json.loads(row[0]) for row in db.execute("SELECT payload FROM responses")]
+    assert payloads and all(set(p) == {"count", "complete", "retrieved_at"} for p in payloads)   # 행(items)은 저장하지 않는다
+    assert first["retrieved_at"] == payloads[0]["retrieved_at"]
+
+
+async def test_academy_count_uses_the_stale_value_when_the_fresh_call_fails(tmp_path):
+    from homefit.public_data import ACADEMY_CODE, ACADEMY_NAMESPACE
+    cache = PublicCache(tmp_path / "c.sqlite3")
+    params = {"cx": 127.0, "cy": 37.5, "radius": 1000, "indsSclsCd": ACADEMY_CODE, "type": "json"}
+    cache.put(ACADEMY_NAMESPACE, params, {"count": 90, "complete": True, "retrieved_at": "2026-10-01T00:00:00+00:00"}, -1)
+
+    def down(request):
+        return httpx.Response(400)
+    async with PublicData("k", cache, transport=httpx.MockTransport(down)) as api:
+        data = await api.academy_count(127.0, 37.5)
+        assert data["count"] == 90 and data["stale"] and data["retrieved_at"].startswith("2026-10-01")
+        assert api.stale_used == 1
+    async with PublicData("k", PublicCache(tmp_path / "other.sqlite3"), transport=httpx.MockTransport(down)) as api:
+        with pytest.raises(MapError):
+            await api.academy_count(127.0, 37.5)   # 낡은 값도 없으면 그대로 실패
+
+
+async def test_stores_rate_limit_is_retried_with_growing_wait_and_gated(tmp_path):
+    import asyncio
+
+    import httpx
+
+    from homefit import public_data
+    from homefit.cache import PublicCache
+    from homefit.public_data import STORES_PATH, PublicData
+    calls, active, peak = [], [0], [0]
+
+    async def handler(request):
+        active[0] += 1
+        peak[0] = max(peak[0], active[0])
+        await asyncio.sleep(0.01)
+        active[0] -= 1
+        calls.append(request.url.params.get("cx"))
+        if calls.count(request.url.params.get("cx")) <= 2:
+            return httpx.Response(429, text="too many")
+        return httpx.Response(200, json={"header": {"resultCode": "00"}, "body": {"items": [], "totalCount": 0}})
+    public = PublicData("key", PublicCache(tmp_path / "c.sqlite3"), transport=httpx.MockTransport(handler))
+    public.retry_wait = 0
+    await asyncio.gather(*[public.get_page(STORES_PATH, {"cx": i}) for i in range(4)])
+    assert len(calls) == 12 and peak[0] <= public_data.STORES_PARALLEL
+    calls.clear()
+    with pytest.raises(Exception, match="429"):
+        always = PublicData("key", None, transport=httpx.MockTransport(lambda r: httpx.Response(429)))
+        always.retry_wait = 0
+        await always.get_page(STORES_PATH, {"cx": 1})

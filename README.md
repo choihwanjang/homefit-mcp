@@ -51,8 +51,8 @@
 
 | 도구 | 입력 | 하는 일 |
 |---|---|---|
-| `search_homes` | `conditions` 객체 | 전체 검색. 에이전트가 도구로 부를 때 씁니다. |
-| `search_homes_text` | `request`(조건 JSON을 쓴 글) | 같은 검색. 인자를 문자열 한 칸으로만 넘길 수 있는 연결용입니다. `{"decline": "매매"}`나 `{"decline": "장소없음"}`을 받으면 검색 없이 안내만 돌려줍니다. |
+| `search_homes` | `conditions` 객체, `focus`(선택) | 전체 검색. 에이전트가 도구로 부를 때 씁니다. 응답은 글 하나입니다(structured_content 없음): 요약(동네 비교 표, 동네별 한 줄, 조건을 바꾸면, 데이터 기준, 다시 찾기 문장)과 끝 줄 `(HomeFit 결과 끝 · 상태 … · 동네 N곳)`. `focus`에 동네 이름이나 순위 번호를 주면 같은 결과(캐시)에서 그 동네 하나의 상세를 돌려줍니다. |
+| `search_homes_text` | `request`(조건 JSON을 쓴 글) | 같은 검색. 인자를 문자열 한 칸으로만 넘길 수 있는 연결용이고, 전체 보고서(`report_markdown`)가 들어 있는 객체를 돌려줍니다. `{"decline": "매매"}`나 `{"decline": "장소없음"}`을 받으면 검색 없이 안내만 돌려줍니다. |
 | `search_homes_report` | `request`, `part`, `of` | `search_homes_text`와 같은 검색. 보고서 글만 돌려줍니다. 서버 설정에 따라 긴 보고서를 조각으로 나눕니다. |
 | `check_place` | `place`, `conditions` | 동네·역 이름 하나가 속한 시군구만 다시 검색합니다. 특정 단지나 매물 확인이 아닙니다. |
 | `get_server_info` | 없음 | 서버 버전, 데이터 제공처, 지원 범위. 외부 API를 쓰지 않습니다. |
@@ -153,6 +153,10 @@ DATA_GO_KR_SERVICE_KEY=
 | `HOMEFIT_HOSTED_BY_BUILDER` | 끔 | `1`이면 빌더 Git 소스 배포용. Host 검사와 토큰 요구를 끕니다 |
 | `HOMEFIT_CACHE_PATH` | `.cache/public.sqlite3` | 공공데이터 디스크 캐시 위치 |
 | `HOMEFIT_RESULT_CACHE_SECONDS` | 21600 | 검색 결과 메모리 캐시. 0이면 끔 |
+| `HOMEFIT_RECENT_RENT_CACHE_SECONDS` | 86400 | 최근 3개월 실거래 보관 시간. 늘리면 호출이 줄고 새 계약이 늦게 반영됨 |
+| `HOMEFIT_OLD_RENT_CACHE_SECONDS` | 2592000 | 더 오래된 달 실거래 보관 시간 |
+| `HOMEFIT_ACADEMY_CACHE_SECONDS` | 2592000 | 반경 1km 입시·교과학원 수(점마다 한 값) 보관 시간 |
+| `HOMEFIT_RESULT_DISK_CACHE` | 끔 | `1`이면 검색 결과를 디스크에도 보관 |
 | `HOMEFIT_ROUTE_CACHE_SECONDS` | 21600 | Google 경로 값 메모리 캐시. 0이면 끔 |
 | `HOMEFIT_KAKAO_CACHE_SECONDS` | 21600 | 카카오 응답 메모리 캐시. 0이면 끔 |
 | `HOMEFIT_TOOL_TIMEOUT` | 90 | 검색 한 번의 제한 시간(초) |
@@ -161,7 +165,11 @@ DATA_GO_KR_SERVICE_KEY=
 | `HOMEFIT_BASE_RATE`, `HOMEFIT_BASE_RATE_SOURCE` | (없음) | 기준 금리(연 %)와 출처. 둘을 설정했을 때만 "월 부담" 열이 나옵니다 |
 | `HOMEFIT_PIPE_LIMIT` | 0 | 보고서 한 조각의 최대 글자 수. 0이면 나누지 않음 |
 | `HOMEFIT_PIPE_MODE` | items | 조각 전달 방식. `items`는 content 항목 여러 개, `parts`는 `part`/`of`로 여러 번 호출 |
-| `HOMEFIT_PLAIN_RESPONSE` | 끔 | `1`이면 검색 도구가 content만 돌려주고 끝에 상태 한 줄을 붙임 |
+| `HOMEFIT_PLAIN_RESPONSE` | 끔 | `1`이면 `search_homes_text`·`check_place`가 content만 돌려주고 끝에 보이는 상태 한 줄을 붙임(`search_homes`는 늘 글 하나) |
+| `HOMEFIT_SUMMARY_LIMIT` | 2000 | `search_homes` 요약에서 화면에 보이는 최대 글자 수(링크 주소는 세지 않음). 넘으면 정해진 순서로 줄임 |
+| `HOMEFIT_SUMMARY_RAW_LIMIT` | 3200 | 링크 주소까지 센 요약 원문의 최대 글자 수 |
+| `HOMEFIT_DETAIL_LIMIT` | 2500 | `focus` 상세의 최대 글자 수 |
+| `HOMEFIT_SUMMARY_TABLE` | 켬 | `0`이면 요약의 동네 비교를 표 대신 번호 목록으로 씀(좁은 화면에서 표가 넘칠 때) |
 | `SCHOOLINFO_API_KEY` | (없음) | 학교알리미 인증키. 없으면 학교 이름·구역만 나옴(캐시에 남은 값은 씀) |
 | `HOMEFIT_SCHOOL_ZONES_PATH` | `src/homefit/data/school_zones.sqlite3` | 가공한 통학구역 자료. 없으면 가까운 학교 방식으로 동작(로그에 경고) |
 
@@ -197,7 +205,7 @@ DATA_GO_KR_SERVICE_KEY=
 
 | 종류 | 기간 | 위치 |
 |---|---|---|
-| 공공 실거래 | 30일 | 디스크 (`HOMEFIT_CACHE_PATH`) |
+| 공공 실거래 | 최근 3개월 1일, 그 전 30일(만료 뒤 14일은 다시 받기 실패 때만 씀) | 디스크 (`HOMEFIT_CACHE_PATH`) |
 | 병의원·상가 | 7일 | 디스크 |
 | 학교알리미 공시 값 | 검색할 때 받아 7일(시군구·학교급별) | 디스크 (`school_facts` 표) |
 | 검색 결과, Google 경로 값, 카카오 응답 | 6시간 | 메모리 |

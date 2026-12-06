@@ -14,6 +14,7 @@ log = logging.getLogger("homefit.cache")
 MEMORY_URI = "file:homefit_public_cache?mode=memory&cache=shared"
 _MEMORY_KEEPALIVE: sqlite3.Connection | None = None
 _WARNED: set[str] = set()
+STALE_GRACE = 14 * 86400   # 보관 기간이 지난 응답을 이만큼 더 남겨 둔다(새로 받지 못했을 때만 쓴다)
 STORAGE = {"mode": "unset", "path": ""}   # get_server_info가 어디에 캐시하는지 보여 준다
 
 
@@ -41,7 +42,7 @@ class PublicCache:
     def _prepare(self):
         with self.connect() as db:
             db.execute("CREATE TABLE IF NOT EXISTS responses (key TEXT PRIMARY KEY, expires REAL, payload TEXT)")
-            db.execute("DELETE FROM responses WHERE expires < ?", (time.time(),))
+            db.execute("DELETE FROM responses WHERE expires < ?", (time.time() - STALE_GRACE,))
             # 시군구 시세 색인: 어느 시군구부터 볼지 정하는 데만 쓴다(판정·표시에는 쓰지 않는다).
             db.execute("CREATE TABLE IF NOT EXISTS region_index (code TEXT, house_type TEXT, deal TEXT, area_band TEXT,"
                        " month TEXT, q25 REAL, median REAL, deals INTEGER, dep_q25 REAL,"
@@ -68,6 +69,12 @@ class PublicCache:
         with self.connect() as db:
             row = db.execute("SELECT payload FROM responses WHERE key=? AND expires>?",
                              (self.key(namespace, params), time.time())).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def get_stale(self, namespace, params):
+        """보관 기간이 지났어도 남아 있는 응답(새로 받는 데 실패했을 때의 대체용). 없으면 None."""
+        with self.connect() as db:
+            row = db.execute("SELECT payload FROM responses WHERE key=?", (self.key(namespace, params),)).fetchone()
         return json.loads(row[0]) if row else None
 
     def put(self, namespace, params, value, ttl):

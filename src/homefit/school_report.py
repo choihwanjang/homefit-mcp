@@ -318,3 +318,42 @@ def basis_line(results: list[dict]) -> str | None:
     if years:
         line += f" 학교 현황: 학교알리미(한국교육학술정보원) {max(years)}년 공시."
     return line
+
+
+def school_brief(school: dict) -> str | None:
+    """요약 동네 줄에 들어가는 학교 조각. 통학구역 학교 이름과 학급당 학생 수만 쓰고 순위·평가는 쓰지 않는다."""
+    plan = school.get("plan") or {}
+    if plan.get("middle_line"):
+        block = school.get("middle")
+        if not block:
+            return None
+        if block["status"] == "zone" and block["schools"]:
+            if block["count"] == 1:
+                return f"중학구 {short_school(block['schools'][0]['name'])}"
+            return f"중학교군 {block.get('zone_name') or ''} {block['count']}곳".replace("  ", " ")
+        return None   # 통학구역을 못 찾았으면 직선거리로 가까운 학교를 대신 말하지 않는다
+    if plan.get("elem_line"):
+        block = school.get("elementary")
+        if not block:
+            return None
+        if block["status"] != "zone" or not block["schools"]:
+            return None   # 통학구역을 못 찾았으면 직선거리로 가까운 학교를 대신 말하지 않는다
+        names = [short_school(s["name"]) for s in block["schools"]]
+        text = f"통학구역 {'·'.join(names)} 공동" if block["joint"] else f"통학구역 {names[0]}"
+        per_class = [f"{s['facts']['per_class']:.1f}" for s in block["schools"]
+                     if (s.get("facts") or {}).get("per_class") is not None]
+        if per_class:
+            text += f"(학급당 {'·'.join(per_class)}명)"
+        if block["varies"]:
+            text += f", 단지에 따라 {'·'.join(short_school(n) for n in block['varies'])}"
+        return text
+    return None
+
+
+def zone_basis_month(results: list[dict]) -> str | None:
+    """통학구역 자료의 기준 월(2026.09). 통학구역 자료를 쓰지 않았으면 None."""
+    for item in results:
+        school = (item.get("life") or {}).get("school")
+        if school:
+            return zone_month(school.get("zone_data_date"))
+    return None
