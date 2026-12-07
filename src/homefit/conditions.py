@@ -563,7 +563,7 @@ class HomeConditions(StrictModel):
         notes: list[str] = []
         if self.ranking_goal == "academy":
             self.school_focus = True
-        elif self.school_focus and set(self.preferences or ()) & {"school_distance", "school_quality"}:
+        elif self.ranking_goal is None and self.school_focus and set(self.preferences or ()) & {"school_distance", "school_quality"}:
             self.school_focus = None
             notes.append("학교 거리·학교 수준 요구를 학원 수 우선순위로 바꾸지 않았어요.")
         given_labels = [w.label.strip() for w in self.workplaces]

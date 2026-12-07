@@ -9,6 +9,7 @@
 | `agent_system_prompt.txt` | 메인 Agent(1안)의 Agent 노드 지시문 | 빌더에 저장된 값과 같게 유지한다. 바꾸면 빌더에도 넣는다 |
 | `intent_priority_addendum.txt` | Agent 지시문 끝에 추가 | v0.8.0 요구 구분·추천 우선순위. 위 전체 지시문에도 포함 |
 | `harness_rules.txt` | 에이전트 하네스 운영 규칙 | 기존 운영 규칙에 `harness_priority_addendum.txt`를 덧붙인 전체본 |
+| `output_priority_addendum.txt` | Agent의 출력 형식 지시문 끝에 추가 | 기존 출력 형식에 새 우선순위·미확인 요구 보존 규칙을 덧붙인다 |
 | `input_template.txt` | 사용자 안내(입력 양식) | 한 줄에 한 항목. 서버 보고서 끝의 '다시 쓸 양식'과 같은 형식이다 |
 | `conditions.schema.json` | 2안 모델 A 지시문 아래에 붙이는 조건 스키마 | `HomeConditions.model_json_schema()`로 만든다. 손으로 고치지 않는다 |
 

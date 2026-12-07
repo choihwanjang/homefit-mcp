@@ -22,6 +22,9 @@ def test_legacy_academy_stays_but_school_distance_is_separate():
     explicit = with_conditions(ranking_goal="academy", preferences=["school_distance"])
     assert explicit.academy_ranking and explicit.school_focus
     assert not with_conditions(ranking_goal="cost", school_focus=True).academy_ranking
+    combined = with_conditions(ranking_goal="cost", school_focus=True, preferences=["school_distance", "safety"])
+    assert combined.school_focus and not combined.academy_ranking
+    assert combined.preferences == ["school_distance", "safety"]
 
 
 async def test_cost_changes_actual_pipeline_order_but_keeps_numbers_and_limits():
