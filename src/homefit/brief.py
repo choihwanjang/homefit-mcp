@@ -13,7 +13,7 @@ import os
 import re
 from datetime import date
 
-from .conditions import josa
+from .conditions import PREFERENCE_NOTES, josa
 from .market import rent_extra_for, rent_per_1000_man
 from .report import (
     DEAL_ENDED_NOTE,
@@ -163,7 +163,12 @@ def resume_line(cond: dict, given: dict) -> str:
         parts.append(f"전용 {span(f'{low:g}', f'{high:g}')}㎡")
     more = []
     if given.get("school_focus") and cond.get("school_focus"):
-        more.append("학군 중요")
+        more.append("학원 접근성 중요")
+    goal = cond.get("ranking_goal")
+    if goal:
+        more.append({"cost": "비용 우선", "commute": "통근 우선", "academy": "학원 접근성 우선"}[goal])
+    for preference in cond.get("preferences") or ():
+        more.append({"school_distance": "학교 가까움", "safety": "밤길 안전", "school_quality": "학군·학교 수준 중요"}[preference])
     priority = cond.get("priority") or "both"
     if priority == "fair":
         more.append("통근 비슷하게")
@@ -321,12 +326,12 @@ def wants_school(cond: dict, given: dict) -> bool:
 
 ACADEMY_REFERENCE = (("대치역", 861), ("신림역", 89))   # 같은 방법으로 잰 기준 값(반경 1km 입시·교과학원 수)
 ACADEMY_REFERENCE_MONTH = "2026-12"
-ACADEMY_RANK_NOTE = ("학군이 중요하다고 하셔서, 조건에 맞는 동네 안에서는 반경 1km 입시·교과학원이 200곳 이상인 동네, "
+ACADEMY_RANK_NOTE = ("학원 접근성이 중요해서, 조건에 맞는 동네 안에서는 반경 1km 입시·교과학원이 200곳 이상인 동네, "
                      "90곳 이상인 동네, 그 밖의 순서로 두고 같은 구간에서는 통근이 짧은 순서로 정했어요.")
 ACADEMY_SKIP_NOTE = "입시·교과학원 수를 확인하지 못한 동네가 있어 순서는 통근 기준 그대로예요."
 # 요약용 짧은 문구. 순서를 바꿨는지는 위 긴 문구가 assumptions에 들어 있는지로 알아본다(report·home_search가 그 긴 문구를 쓴다).
 ACADEMY_DETAIL_NOTE = "입시·교과학원 수는 대표 단지 반경 1km 등록 기준이라 영업 여부는 확인하지 않았어요."
-ACADEMY_RANK_SHORT = ("학군이 중요하다고 하셔서 반경 1km 입시·교과학원이 200곳 이상, 90곳 이상, 그 밖의 순서로 두고 "
+ACADEMY_RANK_SHORT = ("학원 접근성이 중요해서 반경 1km 입시·교과학원이 200곳 이상, 90곳 이상, 그 밖의 순서로 두고 "
                       "같은 구간은 통근 순으로 정했어요.")
 
 
@@ -839,12 +844,26 @@ def basis_block(result: dict, level: int, shown: list[dict], names: dict[int, st
     return "\n".join(humanize(line, cond) for line in lines)
 
 
+def ranking_note(cond: dict) -> str | None:
+    if cond.get("ranking_goal") != "cost":
+        return None
+    metric = "전세 계약 중앙값(예산 안 계약이 있으면 그 기준)" if cond.get("deal") == "전세" else "동네별 예시 계약의 환산 월 부담"
+    return (f"비용 우선: 조사한 조건 충족 후보는 근거 수준이 같은 묶음 안에서 {metric}이 낮은 순이에요. "
+            "조건을 벗어난 대안은 기존처럼 조건 초과 정도를 먼저 비교해요. "
+            + ("보증금 초과분은 기존 기준인 연 5%로 월 부담에 더해 비교해요." if cond.get("deal") == "월세" else ""))
+
+
 def notes_lines(result: dict) -> list[str]:
     """경고와 알림을 '> ' 줄로 최대 3줄. 같은 장소를 두 번 말하는 알림은 경고만 남긴다."""
     warnings = list(result.get("place_warnings") or [])
     quoted = {m[1] for text in warnings if (m := re.search(r"'([^']+)'", text))}
-    notes = [text for text in result.get("notes") or [] if not ((m := re.search(r"'([^']+)'", text)) and m[1] in quoted)]
-    return [f"> {text}" for text in [*warnings, *notes][:3]]
+    cond = result.get("conditions") or {}
+    policy = ([ranking_note(cond)] if ranking_note(cond) else []) + [
+        PREFERENCE_NOTES[p] for p in cond.get("preferences") or ()]
+    notes = [text for text in result.get("notes") or [] if text not in policy
+             and not ((m := re.search(r"'([^']+)'", text)) and m[1] in quoted)]
+    # 요구별 미확인 안내와 기존 장소 경고를 모두 남긴다. 일반 알림의 기존 3줄 제한은 유지한다.
+    return [f"> {text}" for text in [*policy, *[*warnings, *notes][:3]]]
 
 
 def head_text(shown: list[dict]) -> str:

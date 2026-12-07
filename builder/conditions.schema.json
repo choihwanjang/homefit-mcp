@@ -334,8 +334,48 @@
         }
       ],
       "default": null,
-      "description": "학군·교육 중시 여부(선택). true면 조건에 맞는 동네 안의 순서에 반경 1km 입시·교과학원 수 구간이 반영되고 요약에 그 수가 표시됨",
+      "description": "입시·교과학원 접근성 중시 여부(선택, 기존 호환). true면 조건에 맞는 동네 안에서 반경 1km 학원 수 구간을 반영. 학교 거리·학교 수준과는 별개",
       "title": "School Focus"
+    },
+    "ranking_goal": {
+      "anyOf": [
+        {
+          "enum": [
+            "commute",
+            "cost",
+            "academy"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "추천 우선순위(선택). commute=기존 priority의 통근 기준, cost=전세 비용 또는 월세 환산 월 부담, academy=입시·교과학원 접근성. 조건 충족·근거 수준이 같은 묶음 안에서 적용",
+      "title": "Ranking Goal"
+    },
+    "preferences": {
+      "anyOf": [
+        {
+          "items": {
+            "enum": [
+              "school_distance",
+              "safety",
+              "school_quality"
+            ],
+            "type": "string"
+          },
+          "maxItems": 3,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "추가 요구 중 현재 직접 평가하지 않는 항목. school_distance=학교 거리·통학로, safety=밤길 안전·치안, school_quality=학군·학교 수준. 학원 수와 구분해 미확인 안내를 표시",
+      "title": "Preferences"
     },
     "deposit_strict": {
       "anyOf": [

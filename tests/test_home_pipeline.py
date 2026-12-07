@@ -276,7 +276,7 @@ async def test_academy_bands_reorder_fits_inside_the_same_group_and_never_cross_
     assert [r["name"] for r in result["results"]] == ["종로구 A동", "종로구 B동", "종로구 C동"]
     assert [r["fits"] for r in result["results"]] == [True, True, False]
     assert ACADEMY_RANK_NOTE in result["assumptions"]
-    assert result["rules_version"] == 8
+    assert result["rules_version"] == 9
     life = result["results"][0]["life"]["academy_edu_1km"]
     assert life["count"] == 250 and life["radius_m"] == 1000 and life["status"] == "verified"
     assert "_academy" not in result["results"][0] and "_academy_band" not in result["results"][0]

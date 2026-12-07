@@ -21,6 +21,12 @@ ROOM_TYPES = ["오피스텔", "연립다세대", "단독다가구"]  # 원룸·�
 # 1위 30분대 광주시) 빌라·오피스텔도 넣는다. 단독다가구는 면적 자료가 없어 신혼·가족 예산 판단에 쓸 수 없으므로 뺀다.
 FAMILY_TYPES = ["아파트", "오피스텔", "연립다세대"]
 
+PREFERENCE_NOTES = {
+    "school_distance": "학교가 가까운 곳을 원하셨지만 학교까지의 거리·실제 통학로는 확인하지 못했어요. 학원 수로 대신 평가하지 않았어요.",
+    "safety": "밤길 안전·치안은 확인하지 못했어요. 시설 수나 역 거리로 안전하다고 판단하지 않았어요.",
+    "school_quality": "학군·학교 수준은 평가하지 않았어요. 학원 접근성과 학교까지의 거리 중 어느 쪽이 중요한지 알려 주시면 구분해 볼 수 있어요.",
+}
+
 SOFT_DAYS = 2  # 주 2회 이하로 가는 곳은 상한을 따로 주지 않으면 탈락시키지 않고 시간만 비교한다.
 MAX_PLACES = 3
 
@@ -385,6 +391,10 @@ def clean_conditions(data: dict, notes: list[str]) -> dict:
         data["school_focus"] = read_flag(data["school_focus"])   # 읽을 수 없으면 말하지 않은 것으로 본다(순서를 바꾸지 않고 학원 수 구간을 쓰지 않는 쪽이 안전하다)
     if "deposit_strict" in data:
         data["deposit_strict"] = read_flag(data["deposit_strict"])   # 읽을 수 없으면 말하지 않은 것으로 본다(환산해서 본다)
+    if isinstance(data.get("preferences"), str):
+        data["preferences"] = [data["preferences"]]
+    if isinstance(data.get("preferences"), list) and all(isinstance(p, str) for p in data["preferences"]):
+        data["preferences"] = list(dict.fromkeys(data["preferences"])) or None
     return data
 
 
@@ -507,7 +517,12 @@ class HomeConditions(StrictModel):
         description="찾을 지역 목록(선택, 예: [\"서울 성동구\"]). 비어 있으면 자주 가는 곳 주변에서 찾음")
     top_k: int = Field(default=5, ge=1, le=8, description="보여 줄 동네 수(1 이상 8 이하, 기본 5)")
     school_focus: bool | None = Field(default=None,
-        description="학군·교육 중시 여부(선택). true면 조건에 맞는 동네 안의 순서에 반경 1km 입시·교과학원 수 구간이 반영되고 요약에 그 수가 표시됨")
+        description="입시·교과학원 접근성 중시 여부(선택, 기존 호환). true면 조건에 맞는 동네 안에서 반경 1km 학원 수 구간을 반영. 학교 거리·학교 수준과는 별개")
+    ranking_goal: Literal["commute", "cost", "academy"] | None = Field(default=None,
+        description="추천 우선순위(선택). commute=기존 priority의 통근 기준, cost=전세 비용 또는 월세 환산 월 부담, academy=입시·교과학원 접근성. 조건 충족·근거 수준이 같은 묶음 안에서 적용")
+    preferences: list[Literal["school_distance", "safety", "school_quality"]] | None = Field(
+        default=None, max_length=3,
+        description="추가 요구 중 현재 직접 평가하지 않는 항목. school_distance=학교 거리·통학로, safety=밤길 안전·치안, school_quality=학군·학교 수준. 학원 수와 구분해 미확인 안내를 표시")
     deposit_strict: bool | None = Field(default=None,
         description="월세 보증금 상한을 엄격히 볼지 여부(선택). true면 보증금이 상한 이하인 계약만 예산 안으로 셈. "
                     "비어 있으면 상한을 넘는 만큼을 연 5%로 월세에 더해 비교하고 상한의 2배까지 봄")
@@ -546,6 +561,11 @@ class HomeConditions(StrictModel):
     @model_validator(mode="after")
     def validate_conditions(self):
         notes: list[str] = []
+        if self.ranking_goal == "academy":
+            self.school_focus = True
+        elif self.school_focus and set(self.preferences or ()) & {"school_distance", "school_quality"}:
+            self.school_focus = None
+            notes.append("학교 거리·학교 수준 요구를 학원 수 우선순위로 바꾸지 않았어요.")
         given_labels = [w.label.strip() for w in self.workplaces]
         for index, workplace in enumerate(self.workplaces, 1):
             workplace.label = workplace.label.strip()
@@ -569,6 +589,11 @@ class HomeConditions(StrictModel):
         if notes:
             self._notes = [*self._notes, *notes]
         return self
+
+    @property
+    def academy_ranking(self) -> bool:
+        """새 우선순위가 없을 때는 기존 school_focus 동작을 유지한다."""
+        return self.ranking_goal == "academy" or (self.ranking_goal is None and self.school_focus is True)
 
     def _resolve_priority(self, given_labels: list[str], notes: list[str]) -> str:
         """favor:<호칭>을 실제 장소에 잇는다. 호칭이 겹쳐 서버가 이름을 바꾼 경우(나 → 나·학교)와
@@ -641,13 +666,15 @@ class HomeConditions(StrictModel):
         # 예산은 지어내지 않는다. 말하지 않은 쪽은 거르지 않고, 시세는 참고로만 보여 준다.
         deposit, rent = self.deposit_max_man, self.rent_max_man
         if deposit is None and rent is None:
-            assumptions.append("예산을 적지 않아 예산으로 거르지 않고 통근 기준으로 골랐습니다. 시세는 참고로 보여 드려요.")
+            assumptions.append("예산을 적지 않아 예산으로 거르지 않고 비용을 비교했습니다." if self.ranking_goal == "cost" else
+                               "예산을 적지 않아 예산으로 거르지 않고 통근 기준으로 골랐습니다. 시세는 참고로 보여 드려요.")
         elif self.deal == "월세" and rent is None:
             assumptions.append("월세 상한을 적지 않아 보증금으로만 걸렀습니다.")
         elif self.deal == "월세" and deposit is None:
             assumptions.append("보증금 상한을 적지 않아 월세로만 걸렀습니다.")
         if self.deal == "월세" and deposit is not None and self.deposit_strict:
             assumptions.append("보증금이 상한 이하인 계약만 예산 안으로 봤어요.")
+        assumptions += [PREFERENCE_NOTES[p] for p in self.preferences or ()]
         places = []
         for workplace in self.workplaces:
             assumptions += [f"{workplace.label}: {note}" for note in workplace._notes]
@@ -703,7 +730,8 @@ FIELD_NAMES = {"workplaces": "자주 가는 곳", "query": "장소 이름", "lab
                "deposit_max_man": "보증금(예산)", "rent_max_man": "월세", "assets_man": "모아 둔 돈", "area_m2": "크기",
                "house_types": "주택 유형", "priority": "통근 기준", "family": "아이 정보", "stage": "아이 시기",
                "kids": "자녀", "household": "가구", "arrival_date": "기준 날짜", "leave_time": "끝나는 시각", "region_queries": "찾을 지역",
-               "top_k": "보여 줄 동네 수", "school_focus": "학교가 중요한지",
+               "top_k": "보여 줄 동네 수", "school_focus": "학원 접근성이 중요한지",
+               "ranking_goal": "추천 우선순위", "preferences": "추가 요구",
                "deposit_strict": "보증금 상한 엄격히"}
 
 

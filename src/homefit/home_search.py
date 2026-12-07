@@ -14,6 +14,7 @@ from .brief import (
     ACADEMY_SKIP_NOTE,
     build_given,
     build_notes,
+    ranking_note,
     render_summary,
     resume_line,
     station_parts,
@@ -29,6 +30,7 @@ from .market import (
     full_place_name,
     group_dongs,
     merge_backfill,
+    rent_extra,
     sido_short,
 )
 from .models import Location, ResolvedLocation, haversine_m
@@ -38,7 +40,7 @@ from .tradeoffs import commute_ok, compute_tradeoffs, empty_hint
 from .units import half_up, move_word, span
 
 log = logging.getLogger("homefit")
-RULES_VERSION = 8   # 판정·순위 규칙의 판 번호. 결과 캐시 키에 들어가 규칙이 바뀌면 옛 결과가 나가지 않는다.
+RULES_VERSION = 9   # 판정·순위 규칙의 판 번호. 결과 캐시 키에 들어가 규칙이 바뀌면 옛 결과가 나가지 않는다.
 PUBLIC_PARALLEL = 6    # 실거래 조회를 한 번에 몇 개씩 부를지. 캐시가 빈 첫 실행 시간을 줄인다.
 GEOCODE_PARALLEL = 8   # 단지 주소 → 좌표
 LIFE_PARALLEL = 5      # 최종 동네의 생활 시설
@@ -109,10 +111,23 @@ def range_upper(item, conditions) -> dict:
     return {w.label: (spans.get(w.label) or [item["commute"][w.label]] * 2)[1] for w in conditions.workplaces}
 
 
+def cost_rank(item, conditions) -> float:
+    """전세는 예산 안 계약 중앙값, 월세는 표에 쓰는 실제 예시 계약의 환산 월 부담이다."""
+    price = item["price"]
+    if conditions.deal == "전세":
+        matching = price.get("matching_median_man")
+        return price["median_man"] if matching is None else matching
+    deposit, rent = price.get("example_deposit_man"), price.get("example_rent_man")
+    if deposit is None or rent is None:
+        return float("inf")   # 서로 다른 계약의 보증금·월세 중앙값을 한 계약으로 조합하지 않는다.
+    return rent + rent_extra(deposit, conditions)
+
+
 def rank_key(item, conditions):
     # 가장 가까운 단지의 통근이 같으면 범위 끝이 짧은 동네가 앞선다(30∼33분이 30∼40분보다 먼저)
-    return (rank_main(item["commute"], conditions), rank_main(range_upper(item, conditions), conditions),
-            round(weekly_average(item, conditions), 2), item["price"]["median_man"], item["key"])
+    commute = (rank_main(item["commute"], conditions), rank_main(range_upper(item, conditions), conditions),
+               round(weekly_average(item, conditions), 2), item["price"]["median_man"], item["key"])
+    return (cost_rank(item, conditions), *commute) if getattr(conditions, "ranking_goal", None) == "cost" else commute
 
 
 def overshoot(minutes: dict, conditions) -> int:
@@ -428,6 +443,7 @@ class Searcher:
     async def stage1(self, dongs, geocode_cap, slots):
         """상위 동네의 대표 단지 1번 좌표를 찾고, 경로 조회 자리를 priority에 맞춰 나눠 준다."""
         order = sorted(dongs, key=lambda d: (not d["budget_match"], d["evidence"] == "참고", d["budget_over_pct"],
+                                             cost_rank(d, self.c) if self.c.ranking_goal == "cost" else 0,
                                              -d["evidence_n"], d["key"]))
         targets = order[:geocode_cap]
         await self.locate_first(targets)
@@ -443,6 +459,12 @@ class Searcher:
                                                    not info[d["key"]][1], info[d["key"]][0], d["key"]))
         by_commute = sorted(located, key=lambda d: (not info[d["key"]][1], info[d["key"]][0], d["key"]))
         by_far = sorted(located, key=lambda d: (info[d["key"]][2], d["key"]))
+        if self.c.ranking_goal == "cost":
+            # 경로 조회 한도에 들 후보를 고를 때부터 비용을 반영한다. 최종 표만 재정렬하지 않는다.
+            by_budget = sorted(located, key=lambda d: (not d["budget_match"], d["evidence"] == "참고",
+                                                       not info[d["key"]][1], cost_rank(d, self.c),
+                                                       info[d["key"]][0], d["key"]))
+            n_budget = slots
         chosen, seen = [], set()
         for dong in by_budget[:n_budget] + by_commute + by_far:
             if dong["key"] not in seen and len(chosen) < slots:
@@ -566,11 +588,13 @@ class Searcher:
         c = self.c
         # 학원 구간은 학군을 중시하고 모든 맞는 동네의 수를 얻었을 때만 academy_bands에 있다. 없으면 0이라 순서가 같다.
         items.sort(key=lambda d: (not d["fits"], tier_of(d) if d["fits"] else 0,
-                                  self.academy_band_of(d) if d["fits"] else 0,
+                                  self.academy_band_of(d) if d["fits"] and c.ranking_goal not in ("cost", "commute") else 0,
                                   round(d["miss_score"], 1), rank_key(d, c)))
 
 
 def priority_note(conditions) -> str | None:
+    if conditions.ranking_goal == "cost":
+        return ranking_note(conditions.model_dump())
     if conditions.priority == "fair":
         return "통근 기준이 '서로 비슷하게'라서 두 분 통근 시간 차이가 작은 지역부터 찾았어요."
     if conditions.priority.startswith("favor:"):
@@ -783,7 +807,7 @@ async def search(conditions: HomeConditions, maps, routes, public, *, now=None, 
 
     # 학군 중시면 2단계에 들 동네를 고르기 전에 1단계 맞는 동네(통근 순 앞쪽 ACADEMY_PROV_MAX곳)의 학원 수로 순서를 정한다.
     # 그래야 통근이 조금 더 걸리는 학원가 동네(예: 강남역 기준 대치동)가 2단계 자리에서 밀려나지 않는다.
-    if conditions.school_focus is True:
+    if conditions.academy_ranking:
         head = [d for d in prov if d["fits"]][:ACADEMY_PROV_MAX]
         if await rank_by_academy(head):
             searcher.sort_items(prov)
@@ -812,7 +836,7 @@ async def search(conditions: HomeConditions, maps, routes, public, *, now=None, 
             stage2_keys |= {d["key"] for d in leftovers}
             pool = evaluated(stage2_keys)
     all_measured = evaluated()  # 조건 바꾸기 안내 계산용(2단계 전 동네 포함)
-    if conditions.school_focus is True and any(d["fits"] for d in pool):
+    if conditions.academy_ranking and any(d["fits"] for d in pool):
         # 2단계 뒤 풀의 맞는 동네 전부로 다시 판정한다(새로 맞게 된 동네만 더 센다). 하나라도 못 얻으면 재정렬하지 않는다.
         if await rank_by_academy(pool):
             assumptions.append(ACADEMY_RANK_NOTE)
