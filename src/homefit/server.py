@@ -44,7 +44,7 @@ for logger_name in ("httpx", "httpcore", "httpx2", "httpcore2"):
     logging.getLogger(logger_name).setLevel(logging.WARNING)
 log = logging.getLogger("homefit")
 
-VERSION = "0.9.0"
+VERSION = "0.9.1"
 INSTRUCTIONS = (
     "출퇴근·통학 조건과 전월세 예산으로 살 만한 동네(법정동)를 추천하는 서버입니다. "
     "국토교통부 최근 3개월 신규 전월세 계약, 도착 시각 기준 대중교통 시간, 생활·교육 인프라를 묶어 동네 순위와 보고서(report_markdown)를 만듭니다. "
@@ -66,6 +66,8 @@ tool_slots = asyncio.Semaphore(2)
 # 같은 조건의 결과, 경로 조회 값, 카카오 응답을 메모리에만 잠깐 둔다(6시간). 사용자 장소가 들어 있어 디스크에는 쓰지 않는다.
 CACHE_SECONDS = float(os.getenv("HOMEFIT_RESULT_CACHE_SECONDS", str(6 * 3600)))
 UNSETTLED_CACHE_SECONDS = min(CACHE_SECONDS, 600)  # 일부를 조회하지 못한 결과는 10분만 기억하고 다시 조회한다
+UNSETTLED_RETRY_SECONDS = 60   # 그 결과는 10분 동안 '동네 자세히(focus)'가 같은 순서를 보게 두되, 같은 조건을 focus 없이 다시 물으면 1분 뒤부터 다시 조회한다
+UNSETTLED_AT: dict[str, float] = {}   # 결과 키 → 일부만 조회된 결과를 기억한 시각(time.monotonic)
 RESULT_CACHE = MemoryCache(64, CACHE_SECONDS)
 ROUTE_CACHE = MemoryCache(20000, float(os.getenv("HOMEFIT_ROUTE_CACHE_SECONDS", str(6 * 3600))))
 KAKAO_CACHE = MemoryCache(8000, float(os.getenv("HOMEFIT_KAKAO_CACHE_SECONDS", str(6 * 3600))))
@@ -86,6 +88,8 @@ DECLINE_TEXT = {
 def clear_caches():
     for cache in (RESULT_CACHE, ROUTE_CACHE, KAKAO_CACHE):
         cache.clear()
+    UNSETTLED_AT.clear()
+    LAST_DEGRADED.clear()
 
 
 def school_zones_status() -> dict[str, Any]:
@@ -111,6 +115,7 @@ def get_server_info() -> dict[str, Any]:
             "rules_version": RULES_VERSION, "pipe_limit": PIPE_LIMIT, "plain_response": PLAIN_RESPONSE,
             "memory_cache": {"results": len(RESULT_CACHE), "routes": len(ROUTE_CACHE), "kakao": len(KAKAO_CACHE)},
             "public_cache": dict(cache_module.STORAGE), "last_crash": dict(LAST_CRASH) or None,
+            "last_degraded": dict(LAST_DEGRADED) or None,
             "last_search_ms": dict(LAST_STAGE_MS) or None, "result_disk_cache": RESULT_DISK_CACHE,
             "providers": ["Kakao Local", "Google Routes", "국토교통부", "국립중앙의료원", "소상공인시장진흥공단",
                           *(["한국교육시설안전원 학구도", "학교알리미"] if get_zone_db() is not None else [])]}
@@ -153,8 +158,8 @@ async def run_search(conditions: HomeConditions) -> dict[str, Any]:
     cached = RESULT_CACHE.get(key)
     if cached is None:
         cached = disk_result_get(key)
-        if cached is not None:
-            RESULT_CACHE.put(key, cached)
+        if cached is not None:   # 일부만 조회된 결과를 디스크에서 올릴 때도 10분만 둔다(예전에는 6시간이 됐다)
+            remember(key, cached)
     if cached is not None:
         return {**cached, "cached": True}
     task = IN_FLIGHT.get(key)
@@ -173,14 +178,52 @@ async def _search_and_remember(conditions: HomeConditions, key: str) -> dict[str
     if "report_markdown" not in result:
         result["report_markdown"] = render(result)
     if result.get("status") != "error":
-        ttl = CACHE_SECONDS if settled(result) else UNSETTLED_CACHE_SECONDS
-        RESULT_CACHE.put(key, result, ttl)
+        ttl = remember(key, result)
         disk_result_put(key, result, ttl)
+        note_degraded(result)
         ms = (result.get("stats") or {}).get("ms")
         if ms:
             LAST_STAGE_MS.clear()
             LAST_STAGE_MS.update(ms)
     return result
+
+
+def remember(key: str, result: dict[str, Any]) -> float:
+    """결과를 메모리 캐시에 둔다. 다시 조회하면 달라질 결과는 10분만 두고 그 시각을 적어 둔다. 보관 초를 돌려준다."""
+    ttl = CACHE_SECONDS if settled(result) else UNSETTLED_CACHE_SECONDS
+    RESULT_CACHE.put(key, result, ttl)
+    if ttl == CACHE_SECONDS:
+        UNSETTLED_AT.pop(key, None)
+    else:
+        now = time.monotonic()
+        for old, at in list(UNSETTLED_AT.items()):   # 목록이 커지지 않게 이미 만료된 것은 지운다
+            if now - at > UNSETTLED_CACHE_SECONDS:
+                del UNSETTLED_AT[old]
+        UNSETTLED_AT[key] = now
+    return ttl
+
+
+def drop_stale_unsettled(conditions: HomeConditions) -> bool:
+    """focus 없이 같은 조건을 다시 물었을 때, 일부만 조회됐던 결과가 UNSETTLED_RETRY_SECONDS보다 오래됐으면 지워서 다시 조회하게 한다.
+    focus(동네 자세히)는 이 함수를 거치지 않아 방금 본 순서를 그대로 본다. 조회가 이미 돌고 있으면 건드리지 않는다. 외부 호출 없음."""
+    key = cache_key(conditions)
+    at = UNSETTLED_AT.get(key)
+    if at is None or key in IN_FLIGHT or time.monotonic() - at < UNSETTLED_RETRY_SECONDS:
+        return False
+    UNSETTLED_AT.pop(key, None)
+    RESULT_CACHE.items.pop(key, None)
+    return True
+
+
+LAST_DEGRADED: dict[str, Any] = {}   # 마지막으로 일부 부품(예: 학원 수)을 못 얻은 검색: 코드·수·시각. get_server_info에만 보인다
+
+
+def note_degraded(result: dict[str, Any]) -> None:
+    parts = result.get("degraded") or []
+    if parts:
+        LAST_DEGRADED.clear()
+        LAST_DEGRADED.update(parts=[{"part": p.get("part"), "code": p.get("code"), "count": p.get("count")} for p in parts],
+                             at=time.strftime("%Y-%m-%d %H:%M:%S"))
 
 
 # 다시 조회해도 달라지지 않는 '조회 못 함'. 주소가 지도에 없거나 그 시각에 대중교통 경로가 없는 경우다.
@@ -189,6 +232,8 @@ LASTING_GAPS = {"DONG_UNLOCATED", "ROUTE_UNAVAILABLE", "LOCATION_NOT_FOUND", "AM
 
 def settled(result: dict[str, Any]) -> bool:
     """다시 조회해도 같은 답이 나올 결과인지. 외부 서비스가 잠깐 실패해 빠진 것이 있으면 아니다(10분만 기억)."""
+    if result.get("degraded"):   # 학원 수 등 일부 부품을 못 얻어 순서나 표시가 달라진 결과
+        return False
     gaps = [(item.get("error") or {}).get("code") for item in result.get("unverified") or []]
     for item in result.get("results") or []:
         gaps += [(value.get("error") or {}).get("code") for value in (item.get("life") or {}).values()
@@ -343,6 +388,7 @@ async def answer(raw: Any) -> dict[str, Any]:
     conditions = read_conditions(raw)
     if isinstance(conditions, dict):
         return conditions
+    drop_stale_unsettled(conditions)
     return compact(await run_search(conditions))
 
 
@@ -356,6 +402,8 @@ async def agent_text(raw: Any, focus: Any = None) -> str:
     conditions = read_conditions(raw)
     if isinstance(conditions, dict):
         return f"{conditions['report_markdown']}\n\n{end_line(conditions['status'], conditions['result_count'])}"
+    if focus is None or is_blank(focus):
+        drop_stale_unsettled(conditions)   # 일부만 조회됐던 결과는 focus 없이 다시 물으면 1분 뒤부터 다시 조회한다
     result = await run_search(conditions)
     status, results = result.get("status"), result.get("results") or []
     if status == "error":
@@ -457,7 +505,9 @@ async def check_place(place: Any = None, conditions: Any = None) -> dict[str, An
     name = " ".join(str(place or "").split())
     if not 2 <= len(name) <= 100:
         return failed("INVALID_INPUT", "확인할 동네나 역 이름을 2자 이상으로 적어 주세요.")
-    result = compact(await run_search(scoped.model_copy(update={"region_queries": [name]})))
+    scoped = scoped.model_copy(update={"region_queries": [name]})
+    drop_stale_unsettled(scoped)
+    result = compact(await run_search(scoped))
     return {**result, "checked_place": name,
             "verification_scope": "입력 지점이 속한 시군구의 동네 재검색·특정 단지 일치 또는 현재 매물 보장 아님"}
 

@@ -452,3 +452,128 @@ async def test_stores_rate_limit_is_retried_with_growing_wait_and_gated(tmp_path
         always = PublicData("key", None, transport=httpx.MockTransport(lambda r: httpx.Response(429)))
         always.retry_wait = 0
         await always.get_page(STORES_PATH, {"cx": 1})
+
+
+# ---------------------------------------------------------------------------
+# v0.9.1 견고성: 상가정보 429는 네 번까지, 진단 정보, 캐시만 보는 조회
+# ---------------------------------------------------------------------------
+async def test_stores_rate_limit_waits_up_to_four_retries_but_other_paths_only_two():
+    from homefit.public_data import HOSPITAL_PATH, STORES_PATH, PublicData
+    seen = []
+
+    def stores_handler(request):
+        seen.append(1)
+        if len(seen) <= 4:
+            return httpx.Response(429)
+        return httpx.Response(200, json={"header": {"resultCode": "00"}, "body": {"items": [], "totalCount": 0}})
+    public = PublicData("key", None, transport=httpx.MockTransport(stores_handler))
+    public.retry_wait = 0
+    await public.get_page(STORES_PATH, {"cx": 1})
+    assert len(seen) == 5   # 429를 네 번 맞고 다섯 번째에 성공
+
+    other = []
+
+    def other_handler(request):
+        other.append(1)
+        return httpx.Response(429)
+    public = PublicData("key", None, transport=httpx.MockTransport(other_handler))
+    public.retry_wait = 0
+    with pytest.raises(MapError) as caught:
+        await public.get_page(HOSPITAL_PATH, {"Q0": "서울"})
+    assert len(other) == 3 and caught.value.details == {"http_status": 429}   # 다른 경로는 처음 1회 + 다시 2회
+
+
+async def test_stores_retry_waits_grow_and_are_jittered(monkeypatch):
+    from homefit import public_data
+    from homefit.public_data import STORES_PATH, PublicData
+    waits = []
+
+    async def record(seconds):
+        waits.append(seconds)
+    monkeypatch.setattr(public_data.asyncio, "sleep", record)
+    public = PublicData("key", None, transport=httpx.MockTransport(lambda r: httpx.Response(429)))
+    with pytest.raises(MapError):
+        await public.get_page(STORES_PATH, {"cx": 1})
+    assert len(waits) == 4
+    for wait, base in zip(waits, (0.5, 1, 2, 4), strict=True):
+        assert base * 0.8 <= wait <= base * 1.3
+
+
+async def test_map_error_details_carry_http_status_or_exception_class_only():
+    from homefit.public_data import PublicData
+
+    def boom(request):
+        raise httpx.ReadTimeout("secret serviceKey=ABC", request=request)
+    public = PublicData("key", None, transport=httpx.MockTransport(boom))
+    public.retry_wait = 0
+    with pytest.raises(MapError) as caught:
+        await public.get_page("/x", {})
+    assert caught.value.as_dict() == {"code": "PUBLIC_UNAVAILABLE", "message": "공공데이터 API에 연결할 수 없습니다.",
+                                      "error_class": "ReadTimeout"}
+    public = PublicData("key", None, transport=httpx.MockTransport(lambda r: httpx.Response(503)))
+    public.retry_wait = 0
+    with pytest.raises(MapError) as caught:
+        await public.get_page("/x", {})
+    assert caught.value.details == {"http_status": 503}
+
+
+async def test_academy_fetch_uses_a_shorter_timeout_than_the_default(tmp_path):
+    seen = []
+
+    def handler(request):
+        seen.append(request.extensions["timeout"])
+        return httpx.Response(200, content=academy_json(5))
+    async with PublicData("k", PublicCache(tmp_path / "c.sqlite3"), transport=httpx.MockTransport(handler)) as api:
+        await api.academy_count(127.0, 37.5)
+    assert seen[0]["read"] == 8 and seen[0]["connect"] == 8
+
+
+async def test_academy_cached_reads_the_disk_cache_without_any_call(tmp_path):
+    seen = []
+
+    def handler(request):
+        seen.append(1)
+        return httpx.Response(200, content=academy_json(476))
+    async with PublicData("k", PublicCache(tmp_path / "c.sqlite3"), transport=httpx.MockTransport(handler)) as api:
+        assert api.academy_cached(127.0, 37.5) is None and seen == []
+        await api.academy_count(127.0, 37.5)
+        calls = api.calls
+        found = api.academy_cached(127.0004, 37.4996)   # 같은 3자리 점
+        assert found["count"] == 476 and api.calls == calls and seen == [1]
+        assert api.academy_cached(127.2, 37.5) is None
+
+
+async def test_stores_calls_are_paced_and_a_429_blocks_the_rest(monkeypatch):
+    """상가정보는 순간 호출이 몰리면 429 뒤 약 1분 동안 막힌다(2026-12-08 실측). 간격을 두고, 429면 다시 해 보지 않고 바로 막는다."""
+    import time as _time
+
+    import httpx
+
+    from homefit import public_data
+    from homefit.kakao import MapError
+    monkeypatch.setattr(public_data, "STORES_MIN_INTERVAL", 0.05)
+    statuses = iter([200, 200, 429])
+    seen = []
+
+    def handler(request):
+        seen.append(_time.monotonic())
+        status = next(statuses)
+        body = {"header": {"resultCode": "00"}, "body": {"items": [], "totalCount": 0}} if status == 200 else {}
+        return httpx.Response(status, json=body)
+
+    public = public_data.PublicData("k", transport=httpx.MockTransport(handler))
+    for _ in range(2):
+        await public.get_page(public_data.STORES_PATH, {})
+    assert seen[1] - seen[0] >= 0.045
+    try:
+        await public.get_page(public_data.STORES_PATH, {})
+        raise AssertionError("429 should fail")
+    except MapError as error:
+        assert error.details.get("http_status") == 429
+    assert len(seen) == 3   # 429는 다시 해 보지 않는다
+    try:
+        await public.get_page(public_data.STORES_PATH, {})
+        raise AssertionError("blocked")
+    except MapError as error:
+        assert error.details.get("http_status") == 429
+    assert len(seen) == 3   # 막힌 동안은 보내지도 않는다

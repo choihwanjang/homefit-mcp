@@ -650,3 +650,57 @@ def test_summary_limits_hold_for_the_longest_named_amenities_and_shrink_monotoni
             assert text.rstrip().splitlines()[-1].startswith("다시 찾기: `")
             sizes = [len("\n".join([*summary_parts(data, level)[0], *summary_parts(data, level)[1]])) for level in range(6)]
             assert sizes == sorted(sizes, reverse=True) and sizes[0] > sizes[-1]
+
+
+# ---------------------------------------------------------------------------
+# v0.9.1 학원 수를 일부 못 센 경우의 문구
+# ---------------------------------------------------------------------------
+PARTIAL_RANK = {"relative_min": 34, "state": "partial", "uncounted": 12, "reason": "PUBLIC_UNAVAILABLE:ReadTimeout"}
+SKIPPED_RANK = {"relative_min": None, "state": "skipped", "uncounted": 12, "reason": "PUBLIC_HTTP_ERROR:429"}
+
+
+def partial_data(family, state):
+    from homefit.brief import ACADEMY_PARTIAL_NOTE, ACADEMY_RANK_NOTE, ACADEMY_SKIP_NOTE
+    data = with_academy(result(many=8, family=family, wolse=True), counts=(1234, 476, 120, 89))
+    if state == "partial":
+        data["assumptions"] = [ACADEMY_RANK_NOTE, ACADEMY_PARTIAL_NOTE.format(n=12)]
+        data["academy_rank"] = PARTIAL_RANK
+    else:
+        data["assumptions"] = [ACADEMY_SKIP_NOTE]
+        data["academy_rank"] = SKIPPED_RANK
+    return data
+
+
+def test_partial_and_skipped_academy_texts_hold_the_summary_limits_and_shrink_monotonically():
+    for family in (True, False):
+        for state in ("partial", "skipped"):
+            data = partial_data(family, state)
+            text = render_summary(data)
+            assert visible_length(text) <= 2000 and len(text) <= 3200, (family, state, visible_length(text), len(text))
+            assert text.rstrip().splitlines()[-1].startswith("다시 찾기: `")
+            sizes = [len("\n".join([*summary_parts(data, level)[0], *summary_parts(data, level)[1]])) for level in range(6)]
+            assert sizes == sorted(sizes, reverse=True) and sizes[0] > sizes[-1]
+
+
+def test_partial_summary_says_how_many_were_put_behind_and_skipped_carries_the_code_only_at_levels_0_and_1():
+    from homefit.brief import academy_note
+    data = partial_data(False, "partial")
+    assert "학원 수를 확인하지 못한 12곳은 그 뒤에 뒀어요." in render_summary(data)
+    assert "진단 코드" not in render_summary(data)
+    assumed = partial_data(False, "skipped")["assumptions"]
+    for level in (0, 1):
+        assert academy_note(level, assumed, None, SKIPPED_RANK).startswith(
+            "입시·교과학원 수를 확인하지 못한 동네가 있어 순서는 통근 기준 그대로예요. (진단 코드: PUBLIC_HTTP_ERROR:429)")
+    assert "진단 코드" not in academy_note(2, assumed, None, SKIPPED_RANK)
+    assert "진단 코드" not in academy_note(0, assumed, None, {"reason": None})
+
+
+def test_partial_and_diagnostic_texts_have_no_school_grading_words_keys_or_urls():
+    from homefit.brief import ACADEMY_PARTIAL_NOTE, ACADEMY_PARTIAL_SHORT, ACADEMY_REASON_TAG
+    text = render_summary(partial_data(True, "partial")) + render_summary(partial_data(True, "skipped"))
+    text += ACADEMY_PARTIAL_NOTE + ACADEMY_PARTIAL_SHORT + ACADEMY_REASON_TAG
+    for word in ("명문", "우수", "등급", "점수", "좋은 학군", "순위에 들었", "serviceKey", "http://", "key="):
+        assert word not in text
+    small = with_academy(result())   # 짧은 요약은 줄이지 않아 코드가 그대로 보인다(긴 요약은 2단계부터 코드를 뺀다)
+    small["assumptions"], small["academy_rank"] = partial_data(True, "skipped")["assumptions"], SKIPPED_RANK
+    assert "(진단 코드: PUBLIC_HTTP_ERROR:429)" in render_summary(small)

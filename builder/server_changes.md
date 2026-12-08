@@ -719,3 +719,53 @@
 - 키워드 검색의 `n곳 이상`은 `total_count > 15`일 때 거른 뒤의 수에 `이상`을 붙인다(예: 15곳 중 11곳이 공원이면 `공원 11곳 이상`). 설계 문장의 `15곳 이상`은 거르기 전 수를 가리켜 거른 수를 감추므로 쓰지 않았다.
 - 반경 묶음의 순서를 글자 수가 아니라 반경 값으로 정렬한다(설계 예시 `500m … · 1km …`가 실제로 나오게).
 - 기존 시험의 기대값을 바꾼 곳: `rules_version` 값 시험 둘(`test_home_pipeline`의 학원 구간 시험, `test_schools`의 통학구역 자료 없음 시험) 10 → 11. `test_builder_schema_file_matches_the_model`은 스키마 파일을 다시 만들어 통과시켰다.
+
+
+## 49. 학원 수 조회 견고성, 일부 실패 때의 캐시, 대치동 누락 (v0.9.1, RULES_VERSION 12)
+
+학군 중시 검색에서 학원 수 조회(상가정보 API)가 한꺼번에 몰려 일부만 실패하면 순서가 통근 순으로 돌아가고, 그 결과가 6시간 동안 기억되는 길이 두 군데 있었다. 또 강남역 45분에서는 통근 순 17번째인 대치동이 학원 수를 세는 앞쪽 16곳에 들지 못했다. 입력 스키마·도구 설명은 바뀌지 않는다(`builder/conditions.schema.json`·지시문 변경 없음). 설계는 `main`의 v0.9.1 설계안(Fable)을 따랐다.
+
+**1. 일부 부품을 못 얻은 결과(`degraded`)는 10분만 기억한다**
+- 응답에 `degraded: [{part: "academy", code, count}]`가 생겼다(학원 수를 못 센 동네가 있을 때만 비어 있지 않다. 다른 부품도 같은 목록에 넣을 수 있다). `server.settled()`는 `degraded`가 비어 있지 않으면 False라서 10분(`UNSETTLED_CACHE_SECONDS`)만 기억한다.
+- 6시간이 되던 길 하나를 막았다: 디스크 결과 캐시에서 읽은 결과를 메모리에 올릴 때 보관 시간을 정하지 않아 6시간이 됐다. 이제 `settled()`로 가려 일부만 조회된 결과는 10분만 둔다(`server.remember`).
+- 10분 동안은 `focus`(동네 자세히)가 방금 본 순서를 그대로 본다. 대신 같은 조건을 `focus` 없이 다시 물으면(`search_homes`·`search_homes_text`·`check_place`) 일부만 조회됐던 결과가 `UNSETTLED_RETRY_SECONDS`(60초)보다 오래됐을 때 다시 조회한다(`drop_stale_unsettled`, 저장 시각은 `UNSETTLED_AT`). 이미 쌓인 공공데이터 캐시를 쓰므로 두 번째 조회는 못 센 동네만 새로 부른다.
+- `get_server_info`에 `last_degraded`(부품·코드·수·시각)가 생겼다. `last_crash`와 같은 방식이고 오류 글·주소·인자는 담지 않는다.
+
+**2. 상가정보 조회 견고성(`public_data.py`)**
+- 상가정보 경로만 429를 네 번까지 다시 해 본다(`STORES_RATE_LIMIT_RETRIES`): 0.5·1·2·4초에 0.8~1.3배 흔들기. 다른 경로는 그대로 두 번까지.
+- 학원 수 조회(`fetch_academy`)만 제한 시간 8초(예전 20초).
+- `MapError` 세부에 `http_status`(HTTP 오류), `error_class`(연결 실패 때 예외 클래스 이름만)가 붙는다.
+- `academy_cached(lon, lat)`: 디스크 캐시만 보고 호출하지 않는다.
+
+**3. 학원 수 세기(`home_search.rank_by_academy`)**
+- 맞는 동네 중 값이 없는 동네(실패분 포함)를 센다. 동네당 시도는 모두 합쳐 2번까지(`ACADEMY_ATTEMPTS`). 묶음 뒤 실패분은 1초 쉬고 통근 순으로 최대 6곳(`ACADEMY_RETRY_MAX`)을 하나씩 다시 센다.
+- 단계 시간 상한 `ACADEMY_STAGE_SECONDS`: 넘으면 남은 동네는 부르지 않고 `ACADEMY_DEADLINE`.
+- 호출 한도: 전부-아니면-전무 대신 `ACADEMY_RESERVE`(40회)를 남기고 되는 만큼 세고 나머지는 `NO_ROOM`.
+- 부분 순위: 못 센 동네 수 x 3 <= 맞는 동네 수이고 센 곳이 둘 이상이면 센 동네끼리 구간 순위를 매기고 못 센 동네는 `ACADEMY_UNCOUNTED` 구간(맨 뒤)에 둔다. 그보다 많이 실패하면 지금처럼 통근 순 그대로.
+- 부르지 않은 동네는 시도 수를 올리지 않아 다음 단계(2단계 뒤 풀)에서 다시 센다. 시도가 2번 끝난 동네는 다시 부르지 않는다.
+
+**4. 진단: `academy_rank`**
+- `academy_rank = {relative_min, state, uncounted, reason}`. `state`는 `ranked`(모두 셈)·`partial`(일부 못 셈, 센 동네끼리 순위)·`skipped`(통근 순 그대로). `reason` 코드는 `PUBLIC_HTTP_ERROR:429`, `PUBLIC_UNAVAILABLE:ReadTimeout`, `PUBLIC_CALL_BUDGET`, `NO_ROOM`, `ACADEMY_DEADLINE`, `INVALID_PUBLIC_RESPONSE` 중 하나이고 글자는 영문·숫자·밑줄·쌍점만이다. 학군 중시가 아니면 `{relative_min: null}` 그대로다.
+- 새 문구(`brief.py`): `ACADEMY_PARTIAL_NOTE`(`입시·교과학원 수를 확인하지 못한 동네 {n}곳은 확인한 동네 뒤에 뒀어요. 1분쯤 뒤 같은 조건으로 다시 찾으면 다시 확인해요.`)는 `partial`일 때 `assumptions`에 `ACADEMY_RANK_NOTE`와 함께 들어간다. 요약에는 순서 문장 뒤에 ` 학원 수를 확인하지 못한 {n}곳은 그 뒤에 뒀어요.`가 붙는다. `ACADEMY_SKIP_NOTE`는 그대로이고, 요약 줄이기 0·1단계에서만 뒤에 ` (진단 코드: {reason})`이 붙는다.
+- 요약 글자 수 상한(보이는 글 2,000자, 원문 3,200자)은 그대로 지켜진다. 새 문구가 든 최악 시험을 추가했다.
+
+**5. 대치동 누락(통근 45분)**
+- `ACADEMY_PROV_MAX` 16 -> 30. 학원 수를 세는 1단계 맞는 동네를 30곳까지 넓혔다.
+- `ACADEMY_NEW_CALLS_MAX`(24): 그중 캐시에 값이 있는 동네(`academy_cached`)는 모두 넣고, 캐시에 없어 새로 부르는 동네만 통근 순으로 24곳까지 부른다.
+- `sort_items`의 `ranking_goal` 제외 조건과 `conditions.academy_ranking`은 건드리지 않았다(`ranking_goal`·`preferences` 동작 그대로).
+- `RULES_VERSION` 11 -> 12(순위 규칙·`academy_rank` 모양이 바뀌어 옛 결과가 나가지 않게).
+
+**설계와 다르게 한 것**
+- `ACADEMY_STAGE_SECONDS`를 10초가 아니라 25초로 했다. 캐시 없이 가족(중등)·강남역 09:00 45분·전세 10억·`school_focus`·`ranking_goal=academy`를 실호출(2026-12-08)로 돌리자 상가정보가 동시 2개로 호출당 1초 남짓 걸려 10초에는 8곳밖에 못 세었고(12곳은 `ACADEMY_DEADLINE`), 못 센 동네가 많아 순서를 바꾸지 않아 대치동(592곳)이 2단계 후보에서 밀렸다. 25초에서는 대치동이 3위로 들었다.
+- 마지막 순위 단계는 2단계 후보 풀만 보므로, 2단계 전 단계에서 못 센 동네가 있었어도 `uncounted`가 0이 될 수 있다. 그래서 `degraded`는 마지막 단계에 못 센 동네가 없으면 2단계 전 단계의 못 센 수·코드를 쓴다(10분만 기억하고 1분 뒤 다시 물으면 캐시에 쌓인 값으로 채워 다시 찾는다).
+- 재조회 규칙은 `run_search`에 인자를 더하지 않고 `drop_stale_unsettled`를 부르는 쪽(`agent_text`·`answer`·`check_place`)에서 처리한다. 도구를 바꿔 끼우는 시험과 웹 화면 연동이 그대로 동작한다.
+- 기존 시험의 기대값을 바꾼 곳: `rules_version` 값(11 -> 12)과 `version`(0.9.0 -> 0.9.1)을 보는 시험, `academy_rank`가 `{relative_min: ...}`와 같다고 보던 두 시험(이제 `state`·`uncounted`·`reason`이 함께 있어 `relative_min`과 상태를 따로 본다). 테스트 전체에서 학원 수 다시 세기 쉬는 시간(1초)은 `conftest.py`에서 0으로 둔다.
+
+**빌더에서 할 일**
+- 없다. 응답 필드 `degraded`·`academy_rank.state` 등은 서버 내부 진단이고 `search_homes` 결과 글에는 위 문구만 나온다.
+
+### 49장 덧붙임: 상가정보 호출 간격 (같은 날 실측으로 바꿈)
+- 원인 실측(2026-12-08): 상가정보 게이트웨이는 순간 호출이 몰리면(동시 8개로 80번 보냈을 때 10번째 즈음부터) 429를 주고, 그 뒤 약 50~60초 동안 이 키의 상가정보 호출을 모두 막는다(`x-ratelimit-remaining: 0`). 하루 한도(10,000회)와는 무관하다. 그래서 0.5·1·2·4초 다시 해 보기는 막힌 시간 안이라 소용이 없었고, 빈 캐시 검색에서 학원 단계가 25~41초 걸리고도 5~9곳을 못 셌다.
+- 수정: `public_data.STORES_MIN_INTERVAL = 0.2` — 상가정보 요청 시작 간격을 프로세스 전체에서 0.2초 이상(초당 5번 이하)으로 둔다. 429를 받으면 다시 해 보지 않고 `STORES_BLOCK_SECONDS = 60` 동안 상가정보 호출을 보내지 않고 바로 실패로 돌린다(학원 수는 degraded·진단 코드 `PUBLIC_HTTP_ERROR:429`, 1분 뒤 재조회 규칙이 이어받음).
+- 결과(빈 캐시, 강남역 45분·가족 중등·전세 10억·학원 접근성): 전체 12.4초(학원 단계 4.1초, 생활 2.3초), 실패 0, 1~5위 서초동 256·반포동 344·대치동 592·도곡동 109·사당동 129. 수정 전 같은 조건은 54~66초에 5~9곳 실패였다.
+- 시험: `test_stores_calls_are_paced_and_a_429_blocks_the_rest`. 다른 시험은 conftest에서 간격을 0으로 둔다. 시험 574개.

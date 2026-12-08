@@ -1,3 +1,4 @@
+import re
 from datetime import datetime
 
 from homefit.conditions import KST, HomeConditions
@@ -276,7 +277,7 @@ async def test_academy_bands_reorder_fits_inside_the_same_group_and_never_cross_
     assert [r["name"] for r in result["results"]] == ["종로구 A동", "종로구 B동", "종로구 C동"]
     assert [r["fits"] for r in result["results"]] == [True, True, False]
     assert ACADEMY_RANK_NOTE in result["assumptions"]
-    assert result["rules_version"] == 11
+    assert result["rules_version"] == 12
     life = result["results"][0]["life"]["academy_edu_1km"]
     assert life["count"] == 250 and life["radius_m"] == 1000 and life["status"] == "verified"
     assert "_academy" not in result["results"][0] and "_academy_band" not in result["results"][0]
@@ -412,7 +413,7 @@ async def test_relative_band_reorders_low_dongs_and_is_reported():
     result = await search(focus_conditions(), DongMaps(), FakeRoutes(), public, now=NOW)
     assert [r["name"] for r in result["results"]][:2] == ["종로구 A동", "종로구 B동"]
     assert ACADEMY_RANK_NOTE in result["assumptions"]
-    assert result["academy_rank"] == {"relative_min": 34}
+    assert result["academy_rank"]["relative_min"] == 34 and result["academy_rank"]["state"] == "ranked"
     assert ACADEMY_RANK_SHORT_REL.format(cut=34) in result["summary_markdown"]
     assert "절반(34곳) 이상" in result["summary_markdown"]
 
@@ -420,7 +421,7 @@ async def test_relative_band_reorders_low_dongs_and_is_reported():
 async def test_academy_rank_has_no_relative_min_without_split_or_focus():
     public = AcademyPublic({127.01: 19, 127.02: 5})
     result = await search(focus_conditions(), DongMaps(), FakeRoutes(), public, now=NOW)
-    assert result["academy_rank"] == {"relative_min": None}
+    assert result["academy_rank"]["relative_min"] is None and result["academy_rank"]["uncounted"] == 0
     plain = await search(conditions(), DongMaps(), FakeRoutes(), AcademyPublic(), now=NOW)
     assert plain["academy_rank"] == {"relative_min": None}
     cost = await search(focus_conditions(ranking_goal="cost"), DongMaps(), FakeRoutes(), AcademyPublic({127.01: 67, 127.02: 20}),
@@ -508,3 +509,173 @@ async def test_fatal_error_inside_named_lookup_keeps_the_search_and_skips_the_re
         named = item["life"]["named"]
         assert named["카페"]["status"] == "unverified" and named["병원"]["status"] == "unverified"
     assert not any(code == "HP8" for code, _ in maps.log)   # 첫 치명적 오류 뒤 남은 말한 시설 호출은 건너뛴다
+
+
+# ---------------------------------------------------------------------------
+# v0.9.1 학원 수 견고성: 일부 실패(partial), 다시 세기, 호출 상한, 시간 상한, 대치동 회귀
+# ---------------------------------------------------------------------------
+def dong_no(text):
+    return int(re.search(r"X(\d\d)동", text).group(1))
+
+
+class ManyMaps(DongMaps):
+    """동네 X01동, X02동 ...마다 좌표(경도 127.00 + 0.01 x 번호)를 다르게 준다."""
+
+    async def resolve(self, location):
+        self.calls += 1
+        found = re.search(r"X(\d\d)동", location.name)
+        longitude = round(127 + 0.01 * int(found.group(1)), 2) if found else 127.0
+        return ResolvedLocation(name=location.name, longitude=longitude, latitude=37.5, resolution="합성 테스트 좌표")
+
+
+class ManyRoutes(FakeRoutes):
+    """번호가 클수록 통근이 길다(10분 + 번호 / 11분 + 번호). 모든 동네가 45분 상한 안이다."""
+
+    async def matrix(self, origins, destinations, arrivals):
+        self.calls += 1
+        self.elements += len(origins) * len(destinations)
+        return [[{"minutes": base + dong_no(p.name), "duration_seconds": (base + dong_no(p.name)) * 60,
+                  "arrival_time": arrivals[i]} for i, base in enumerate((10, 11))] for p in origins]
+
+
+class ManyPublic(AcademyPublic):
+    def __init__(self, dongs, counts=None, failing=(), cached=()):
+        super().__init__(counts, failing)
+        self.dongs, self.cached, self.first_calls = dongs, set(cached), None
+
+    async def rents(self, kind, code, month):
+        self.calls += 1
+        rows = []
+        if month == "202611":
+            for n in range(1, self.dongs + 1):
+                for k in range(3):
+                    rows.append({"aptNm": f"단지{n}-{k}", "deposit": str(30000 + k * 500), "monthlyRent": "0",
+                                 "excluUseAr": "59", "contractType": "신규", "umdNm": f"X{n:02d}동",
+                                 "jibun": str(k + 1), "buildYear": "2000"})
+        return {"items": rows, "complete": True, "retrieved_at": NOW.isoformat()}
+
+    def academy_cached(self, longitude, latitude):
+        return {"count": 1} if round(longitude, 2) in self.cached else None
+
+    async def academy_count(self, longitude, latitude):
+        if self.first_calls is None:
+            self.first_calls = self.calls
+        self.calls += 1
+        return await super().academy_count(longitude, latitude)
+
+
+def many_conditions(**extra):
+    return HomeConditions(workplaces=[{"label": "남편", "query": "판교역", "max_min": 45},
+                                      {"label": "아내", "query": "여의도역", "max_min": 45}],
+                          deposit_max_man=40000, region_queries=["서울 종로구"], school_focus=True, **extra)
+
+
+async def run_many(public, **extra):
+    return await search(many_conditions(**extra), ManyMaps(), ManyRoutes(), public, now=NOW,
+                        max_geocode_dongs=80, max_routed_dongs=80)
+
+
+def order_of(result):
+    return [dong_no(r["name"]) for r in result["results"]]
+
+
+def lon(n):
+    return round(127 + 0.01 * n, 2)
+
+
+async def test_one_failure_in_a_pool_of_six_ranks_the_rest_and_puts_the_failed_one_last():
+    from homefit.brief import ACADEMY_PARTIAL_NOTE
+    from homefit.home_search import ACADEMY_RANK_NOTE
+    public = ManyPublic(6, failing=[lon(1)])   # 통근이 가장 짧은 X01동만 계속 실패한다
+    result = await run_many(public, top_k=6)
+    assert order_of(result) == [2, 3, 4, 5, 6, 1]
+    rank = result["academy_rank"]
+    assert rank["state"] == "partial" and rank["uncounted"] == 1 and rank["reason"] == "PUBLIC_UNAVAILABLE"
+    assert result["degraded"] == [{"part": "academy", "code": "PUBLIC_UNAVAILABLE", "count": 1}]
+    assert ACADEMY_RANK_NOTE in result["assumptions"] and ACADEMY_PARTIAL_NOTE.format(n=1) in result["assumptions"]
+    assert "학원 수를 확인하지 못한 1곳은 그 뒤에 뒀어요." in result["summary_markdown"]
+    assert public.academy_calls.count(lon(1)) == 2   # 묶음 1회 + 다시 세기 1회, 그 뒤 단계에서는 다시 부르지 않는다
+
+
+async def test_a_failure_that_succeeds_on_the_retry_is_ranked_without_degraded():
+    from homefit.kakao import MapError
+
+    class FlakyOnce(ManyPublic):
+        async def academy_count(self, longitude, latitude):
+            if round(longitude, 2) == lon(1) and self.academy_calls.count(lon(1)) == 0:
+                self.academy_calls.append(lon(1))
+                raise MapError("PUBLIC_HTTP_ERROR", "x", details={"http_status": 429})
+            return await super().academy_count(longitude, latitude)
+    public = FlakyOnce(6, counts={lon(1): 500})
+    result = await run_many(public, top_k=6)
+    assert result["academy_rank"]["state"] == "ranked" and result["academy_rank"]["uncounted"] == 0
+    assert result["degraded"] == [] and order_of(result)[0] == 1   # 500곳이라 맨 앞
+
+
+async def test_a_dong_that_comes_17th_by_commute_with_250_academies_is_kept_and_first():
+    counts = {lon(n): 50 for n in range(1, 21)}
+    counts[lon(17)] = 250
+    result = await run_many(ManyPublic(20, counts=counts), top_k=5)
+    assert result["academy_rank"]["state"] == "ranked"
+    assert order_of(result)[0] == 17 and result["results"][0]["life"]["academy_edu_1km"]["count"] == 250
+
+
+async def test_cached_dongs_do_not_count_toward_the_24_new_call_cap():
+    from homefit.home_search import ACADEMY_NEW_CALLS_MAX
+    assert ACADEMY_NEW_CALLS_MAX == 24
+    bare = ManyPublic(30)
+    await run_many(bare, top_k=5)
+    assert len(set(bare.academy_calls)) == 24   # 새 호출은 통근 순 24곳까지
+    cached = ManyPublic(30, cached={lon(n) for n in range(1, 7)})
+    await run_many(cached, top_k=5)
+    assert len(set(cached.academy_calls)) == 30   # 캐시에 있는 6곳은 상한 밖이라 모두 들었다
+
+
+async def test_stage_time_limit_stops_calls_and_says_why(monkeypatch):
+    from homefit import home_search
+    monkeypatch.setattr(home_search, "ACADEMY_STAGE_SECONDS", -1)
+    public = ManyPublic(6)
+    result = await run_many(public, top_k=6)
+    assert public.academy_calls == [] and order_of(result) == [1, 2, 3, 4, 5, 6]
+    assert result["academy_rank"]["state"] == "skipped" and result["academy_rank"]["reason"] == "ACADEMY_DEADLINE"
+    assert result["degraded"][0]["code"] == "ACADEMY_DEADLINE" and result["degraded"][0]["count"] == 6
+
+
+async def test_no_room_counts_as_many_dongs_as_fit_and_puts_the_rest_last():
+    probe = ManyPublic(6)
+    await run_many(probe, top_k=6)
+    public = ManyPublic(6)
+    public.max_calls = probe.first_calls + 40 + 5.25   # 예비 40회를 남기면 4곳만 더 센다(호출마다 1.3회분 여유를 둔다)
+    result = await run_many(public, top_k=6)
+    assert len(public.academy_calls) == 4
+    assert result["academy_rank"]["state"] == "partial" and result["academy_rank"]["reason"] == "NO_ROOM"
+    assert order_of(result)[-2:] == [5, 6] and result["academy_rank"]["uncounted"] == 2
+    assert result["degraded"] == [{"part": "academy", "code": "NO_ROOM", "count": 2}]
+
+
+async def test_too_many_failures_keep_commute_order_with_a_diagnostic_reason():
+    ranked = await run_many(ManyPublic(6, failing=[lon(1), lon(2)]), top_k=6)   # 2곳 x 3 = 6 <= 6이라 순위는 매긴다
+    assert ranked["academy_rank"]["state"] == "partial"
+    result = await run_many(ManyPublic(6, failing=[lon(1), lon(2), lon(3)]), top_k=6)   # 3곳 x 3 > 6이면 통근 순 그대로
+    assert result["academy_rank"]["state"] == "skipped" and order_of(result) == [1, 2, 3, 4, 5, 6]
+    assert "진단 코드: PUBLIC_UNAVAILABLE)" in result["summary_markdown"]
+    for code in (result["academy_rank"]["reason"], result["degraded"][0]["code"]):
+        assert re.fullmatch(r"[A-Za-z0-9_:]+", code)
+
+
+def test_academy_reason_codes_carry_only_status_or_class_name():
+    from homefit.home_search import academy_reason
+    secret = {"code": "PUBLIC_HTTP_ERROR", "message": "m http://x?serviceKey=SECRET", "http_status": 429}
+    assert academy_reason({"error": secret}) == "PUBLIC_HTTP_ERROR:429"
+    assert academy_reason({"error": {"code": "PUBLIC_UNAVAILABLE", "error_class": "ReadTimeout"}}) == "PUBLIC_UNAVAILABLE:ReadTimeout"
+    assert academy_reason({"error": {"code": "PUBLIC_CALL_BUDGET"}}) == "PUBLIC_CALL_BUDGET"
+    assert academy_reason({}) == "UNKNOWN"
+
+
+def test_degraded_parts_use_the_last_stage_then_fall_back_to_the_first_stage():
+    from homefit.home_search import degraded_parts
+    first = {"state": "skipped", "uncounted": 12, "reason": "ACADEMY_DEADLINE"}
+    last = {"state": "ranked", "uncounted": 0, "reason": None}
+    assert degraded_parts(last, first) == [{"part": "academy", "code": "ACADEMY_DEADLINE", "count": 12}]
+    assert degraded_parts({"state": "partial", "uncounted": 1, "reason": "NO_ROOM"}, first)[0]["code"] == "NO_ROOM"
+    assert degraded_parts(last, {"state": "ranked", "uncounted": 0, "reason": None}) == [] and degraded_parts(None) == []

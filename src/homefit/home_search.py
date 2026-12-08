@@ -10,6 +10,7 @@ from urllib.parse import quote
 
 from .aio import gather_limited
 from .brief import (
+    ACADEMY_PARTIAL_NOTE,
     ACADEMY_RANK_NOTE,
     ACADEMY_SKIP_NOTE,
     build_given,
@@ -40,12 +41,19 @@ from .tradeoffs import commute_ok, compute_tradeoffs, empty_hint
 from .units import half_up, move_word, span
 
 log = logging.getLogger("homefit")
-RULES_VERSION = 11  # 판정·순위 규칙의 판 번호. 결과 캐시 키에 들어가 규칙이 바뀌면 옛 결과가 나가지 않는다.
+RULES_VERSION = 12  # 판정·순위 규칙의 판 번호. 결과 캐시 키에 들어가 규칙이 바뀌면 옛 결과가 나가지 않는다.
 PUBLIC_PARALLEL = 6    # 실거래 조회를 한 번에 몇 개씩 부를지. 캐시가 빈 첫 실행 시간을 줄인다.
 GEOCODE_PARALLEL = 8   # 단지 주소 → 좌표
 LIFE_PARALLEL = 5      # 최종 동네의 생활 시설
 SOLID = ("충분", "충분(6개월)")
-ACADEMY_PROV_MAX = 16   # 학군 중시일 때 2단계 전에 학원 수를 세는 1단계 맞는 동네 수(30일 캐시, 동네당 1회)
+ACADEMY_PROV_MAX = 30   # 학군 중시일 때 2단계 전에 학원 수를 세는 1단계 맞는 동네 수(30일 캐시, 동네당 1회). 강남역 45분에서 17번째였던 대치동이 들도록 16에서 올렸다.
+ACADEMY_NEW_CALLS_MAX = 24   # 그중 캐시에 없어 새로 부르는 동네는 통근 순으로 이만큼(캐시에 있는 동네는 호출이 없어 모두 든다)
+ACADEMY_ATTEMPTS = 2   # 한 동네를 센 시도 수의 상한(묶음 1회 + 다시 세기 1회)
+ACADEMY_RETRY_MAX = 6   # 묶음 뒤 실패분을 하나씩 다시 세는 동네 수(통근 순)
+ACADEMY_RETRY_PAUSE = 1.0   # 다시 세기 전에 쉬는 시간(초)
+ACADEMY_STAGE_SECONDS = 25   # 한 번의 학원 수 세기 단계가 쓸 수 있는 시간(초). 넘으면 남은 동네는 부르지 않는다. 상가정보가 캐시 없이 호출당 1초 남짓 걸려(동시 2개) 10초로는 8곳밖에 못 세서 25초로 했다(2026-12 실호출).
+ACADEMY_RESERVE = 40   # 학원 수에 쓰지 않고 남겨 둘 공공데이터 호출 수(생활·실거래 조회 몫)
+ACADEMY_PARTIAL_RATIO = 3   # 못 센 동네 수 × 3 ≤ 맞는 동네 수일 때만 센 동네끼리 순위를 매긴다
 ACADEMY_BANDS = (200, 90)   # 반경 1km 입시·교과학원 수 구간 경계. 12곳 표본(2026-12)에서 비어 있던 자리라 표본이 늘어 바뀌면 RULES_VERSION을 올린다.
 STATION_RADIUS_M = 500    # 자주 가는 곳 근처 역(노선 이름을 알려고 한 번 찾는다)
 
@@ -86,6 +94,34 @@ def academy_bands_for(counts: dict[str, int]) -> tuple[dict[str, int], int | Non
     for key, count in low.items():
         bands[key] = len(ACADEMY_BANDS) if count >= cut else len(ACADEMY_BANDS) + 1
     return bands, cut
+
+
+def academy_reason(info: dict) -> str:
+    """못 센 까닭 코드. 오류 코드에 HTTP 상태나 예외 클래스 이름만 붙인다(PUBLIC_HTTP_ERROR:429, PUBLIC_UNAVAILABLE:ReadTimeout).
+    오류 글·주소·인자는 담지 않는다(키가 섞일 수 있어서)."""
+    error = info.get("error") or {}
+    code = str(error.get("code") or "UNKNOWN")
+    extra = (error.get("http_status") if code == "PUBLIC_HTTP_ERROR"
+             else error.get("error_class") if code == "PUBLIC_UNAVAILABLE" else None)
+    return re.sub(r"[^A-Za-z0-9_:]", "", f"{code}:{extra}" if extra else code)[:60]
+
+
+def academy_room(public) -> int:
+    """공공데이터 호출 한도에서 ACADEMY_RESERVE를 남기고 학원 수에 더 쓸 수 있는 호출 수(쪽 나눔 30% 여유)."""
+    limit = getattr(public, "max_calls", None)
+    if limit is None:
+        return 10**9
+    return max(0, int((limit - getattr(public, "calls", 0) - ACADEMY_RESERVE) / 1.3))
+
+
+def degraded_parts(state: dict | None, first: dict | None = None) -> list[dict]:
+    """일부를 못 얻은 부품 목록(server.settled가 10분만 기억하게 하고, get_server_info가 마지막 것을 보여 준다).
+    마지막 순위 단계에서 못 센 동네가 있으면 그것을, 없어도 2단계 전 단계에서 못 센 동네가 있었으면 그것을 적는다
+    (그 동네는 2단계 후보에서 밀렸을 수 있어, 조금 뒤 다시 찾으면 캐시에 쌓인 값으로 채워진다)."""
+    for found in (state, first):
+        if found and found.get("uncounted"):
+            return [{"part": "academy", "code": found.get("reason") or "UNKNOWN", "count": found["uncounted"]}]
+    return []
 
 
 def academy_band(count: int) -> int:
@@ -417,6 +453,9 @@ class Searcher:
         self.academy: dict[str, dict] = {}       # 동네 key → 학원 수 조회 결과(학군 중시일 때만)
         self.academy_bands: dict[str, int] = {}  # 모든 맞는 동네의 수를 얻었을 때만 채운다
         self.academy_cut: int | None = None      # 90곳 미만 동네를 둘로 나눈 기준 수(나누지 않았으면 None)
+        self.academy_attempts: dict[str, int] = {}   # 동네 key → 학원 수를 센 시도 수(ACADEMY_ATTEMPTS까지)
+        self.academy_state: dict | None = None   # 마지막 학원 순위 단계의 결과 {state, uncounted, reason}
+        self.academy_first: dict | None = None   # 2단계 전 순위 단계의 결과(그때 못 센 동네는 2단계 후보에서 밀렸을 수 있다)
 
     def academy_band_of(self, item) -> int:
         """구간을 쓰지 않으면 0(순서 그대로). 쓰는데 세지 않은 동네(2단계 전 통근 순 뒤쪽)는 센 동네 모두의 뒤에 둔다."""
@@ -807,30 +846,82 @@ async def search(conditions: HomeConditions, maps, routes, public, *, now=None, 
                 await searcher.stage1(new_dongs, max(1, max_geocode_dongs // 2), slots)
             assumptions.append(f"맞는 동네가 적어 탐색 지역을 시군구 {before}곳 → {len(regions)}곳으로 넓혔어요.")
             prov = evaluated()
-    async def rank_by_academy(items) -> bool:
-        """학군 중시: 맞는 동네의 학원 수를 (아직 없으면) 세고, 모두 얻었으면 구간을 정해 True. 하나라도 못 얻으면 구간을 비운다."""
+    async def rank_by_academy(items, new_call_cap: int | None = None) -> dict:
+        """학군 중시: 맞는 동네의 학원 수를 (아직 없으면) 세고 구간을 정한다. 결과는 {state, uncounted, reason}.
+        ranked = 모두 셌다. partial = 일부를 못 셌지만 못 센 수 x 3 <= 맞는 동네 수이고 센 곳이 둘 이상이라 센 동네끼리 순위를 매기고
+        못 센 동네는 맨 뒤(ACADEMY_UNCOUNTED 구간). skipped = 그 밖(구간을 비우고 통근 순 그대로).
+        new_call_cap: 캐시에 없어 새로 부를 동네 수의 상한(통근 순). 캐시에 있는 동네는 모두 든다. 넘친 동네는 이번 순위에서 뺀다."""
         fit_items = [d for d in items if d["fits"]]
-        todo = [d for d in fit_items if d["key"] not in searcher.academy]
-        if todo and public_room(public, len(todo)):
-            with timer.stage("academy"):
-                counted = await gather_limited(
-                    [lambda d=d: academy_edu(public, d["coordinates"]["longitude"], d["coordinates"]["latitude"])
-                     for d in todo], LIFE_PARALLEL)
-            for item, info in zip(todo, counted, strict=True):
-                searcher.academy[item["key"]] = info
-        infos = [searcher.academy.get(d["key"]) for d in fit_items]
-        if fit_items and all(info and info["status"] == "verified" for info in infos):
+        deadline = time.monotonic() + ACADEMY_STAGE_SECONDS
+
+        def counted(d) -> bool:
+            info = searcher.academy.get(d["key"])
+            return bool(info and info["status"] == "verified")
+
+        def reason_of(d) -> str | None:
+            info = searcher.academy.get(d["key"])
+            return None if info is None or info["status"] == "verified" else academy_reason(info)
+
+        def settle(item, info):
+            searcher.academy[item["key"]] = info
+
+        def skip(item, code):   # 부르지 않은 동네: 시도 수는 올리지 않아 다음 단계에서 다시 셀 수 있다
+            settle(item, {"status": "unverified", "error": {"code": code}, "radius_m": 1000})
+
+        async def count(item):
+            if time.monotonic() > deadline:
+                skip(item, "ACADEMY_DEADLINE")
+                return
+            searcher.academy_attempts[item["key"]] = searcher.academy_attempts.get(item["key"], 0) + 1
+            settle(item, await academy_edu(public, item["coordinates"]["longitude"], item["coordinates"]["latitude"]))
+
+        def has_cache(item) -> bool:
+            lookup = getattr(public, "academy_cached", None)
+            return bool(lookup and lookup(item["coordinates"]["longitude"], item["coordinates"]["latitude"]) is not None)
+
+        with timer.stage("academy"):
+            todo = [d for d in fit_items if not counted(d) and searcher.academy_attempts.get(d["key"], 0) < ACADEMY_ATTEMPTS]
+            free = [d for d in todo if has_cache(d)]
+            fresh = [d for d in todo if d not in free]
+            if new_call_cap is not None:
+                for item in fresh[new_call_cap:]:
+                    fit_items.remove(item)   # 이번 순위를 정하는 동네에서 뺀다(맨 뒤 구간에 둔다)
+                fresh = fresh[:new_call_cap]
+            room = academy_room(public)
+            for item in fresh[room:]:
+                skip(item, "NO_ROOM")
+            fresh = fresh[:room]
+            await gather_limited([lambda d=d: count(d) for d in [*free, *fresh]], LIFE_PARALLEL)
+            # 묶음에서 실패한 동네는 쉬었다가 하나씩 다시 센다(상한 ACADEMY_RETRY_MAX곳, 통근 순)
+            failed = [d for d in fit_items if not counted(d) and searcher.academy_attempts.get(d["key"], 0) == 1
+                      and reason_of(d) not in ("PUBLIC_CALL_BUDGET", "ACADEMY_DEADLINE", "NO_ROOM")]
+            if failed[:ACADEMY_RETRY_MAX]:
+                await asyncio.sleep(ACADEMY_RETRY_PAUSE)
+                for item in failed[:ACADEMY_RETRY_MAX]:
+                    if academy_room(public) < 1:
+                        skip(item, "NO_ROOM")
+                        continue
+                    await count(item)
+        good = [d for d in fit_items if counted(d)]
+        missing = [d for d in fit_items if not counted(d)]
+        state = {"state": "skipped", "uncounted": len(missing), "reason": None}
+        if missing:
+            state["reason"] = reason_of(missing[0])
+        if good and (not missing or (len(good) >= 2 and len(missing) * ACADEMY_PARTIAL_RATIO <= len(fit_items))):
             searcher.academy_bands, searcher.academy_cut = academy_bands_for(
-                {d["key"]: info["count"] for d, info in zip(fit_items, infos, strict=True)})
-            return True
-        searcher.academy_bands, searcher.academy_cut = {}, None
-        return False
+                {d["key"]: searcher.academy[d["key"]]["count"] for d in good})
+            state["state"] = "partial" if missing else "ranked"
+        else:
+            searcher.academy_bands, searcher.academy_cut = {}, None
+        searcher.academy_state = state
+        return state
 
     # 학군 중시면 2단계에 들 동네를 고르기 전에 1단계 맞는 동네(통근 순 앞쪽 ACADEMY_PROV_MAX곳)의 학원 수로 순서를 정한다.
     # 그래야 통근이 조금 더 걸리는 학원가 동네(예: 강남역 기준 대치동)가 2단계 자리에서 밀려나지 않는다.
     if conditions.academy_ranking:
         head = [d for d in prov if d["fits"]][:ACADEMY_PROV_MAX]
-        if await rank_by_academy(head):
+        searcher.academy_first = await rank_by_academy(head, ACADEMY_NEW_CALLS_MAX)
+        if searcher.academy_first["state"] != "skipped":
             searcher.sort_items(prov)
     # 2단계: 임시 순위 상위 동네의 대표 단지 2·3번을 마저 잰다
     stage2_n = max(8, top_k + 3)
@@ -859,10 +950,13 @@ async def search(conditions: HomeConditions, maps, routes, public, *, now=None, 
     all_measured = evaluated()  # 조건 바꾸기 안내 계산용(2단계 전 동네 포함)
     if conditions.academy_ranking and any(d["fits"] for d in pool):
         # 2단계 뒤 풀의 맞는 동네 전부로 다시 판정한다(새로 맞게 된 동네만 더 센다). 하나라도 못 얻으면 재정렬하지 않는다.
-        if await rank_by_academy(pool):
-            assumptions.append(ACADEMY_RANK_NOTE)
-        else:
+        rank_state = await rank_by_academy(pool)
+        if rank_state["state"] == "skipped":
             assumptions.append(ACADEMY_SKIP_NOTE)
+        else:
+            assumptions.append(ACADEMY_RANK_NOTE)
+            if rank_state["state"] == "partial":
+                assumptions.append(ACADEMY_PARTIAL_NOTE.format(n=rank_state["uncounted"]))
         searcher.sort_items(pool)
         for item in pool:
             if item["key"] in searcher.academy:
@@ -955,7 +1049,8 @@ async def search(conditions: HomeConditions, maps, routes, public, *, now=None, 
         for key in [k for k in item if k.startswith("_")]:
             item.pop(key)
     result = {
-        "academy_rank": {"relative_min": searcher.academy_cut},
+        "academy_rank": {"relative_min": searcher.academy_cut, **(searcher.academy_state or {})},
+        "degraded": degraded_parts(searcher.academy_state, searcher.academy_first),
         "status": ("ok" if solid_fits and not unverified and not incomplete_sources
                    else "partial" if results else "no_candidates"),
         "assumptions": assumptions, "conditions": conditions.model_dump(mode="json"), "months": months,

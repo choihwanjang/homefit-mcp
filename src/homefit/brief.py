@@ -333,6 +333,10 @@ ACADEMY_RANK_NOTE = ("학원 접근성이 중요해서, 조건에 맞는 동네 
                      "90곳 이상인 동네, 그 밖의 순서로 두고, 90곳 미만인 동네끼리는 그중 가장 많은 곳의 절반 이상인 동네를 앞에 뒀어요"
                      "(가장 많은 곳이 20곳 미만이면 나누지 않아요). 같은 구간에서는 통근이 짧은 순서로 정했어요.")
 ACADEMY_SKIP_NOTE = "입시·교과학원 수를 확인하지 못한 동네가 있어 순서는 통근 기준 그대로예요."
+ACADEMY_PARTIAL_NOTE = ("입시·교과학원 수를 확인하지 못한 동네 {n}곳은 확인한 동네 뒤에 뒀어요. "
+                        "1분쯤 뒤 같은 조건으로 다시 찾으면 다시 확인해요.")
+ACADEMY_PARTIAL_SHORT = " 학원 수를 확인하지 못한 {n}곳은 그 뒤에 뒀어요."
+ACADEMY_REASON_TAG = " (진단 코드: {reason})"
 # 요약용 짧은 문구. 순서를 바꿨는지는 위 긴 문구가 assumptions에 들어 있는지로 알아본다(report·home_search가 그 긴 문구를 쓴다).
 ACADEMY_DETAIL_NOTE = "입시·교과학원 수는 대표 단지 반경 1km 등록 기준이라 영업 여부는 확인하지 않았어요."
 ACADEMY_RANK_SHORT = ("학원 접근성이 중요해서 반경 1km 입시·교과학원이 200곳 이상, 90곳 이상, 그 밖의 순서로 두고 "
@@ -354,14 +358,18 @@ def academy_piece(item: dict, focus: bool) -> str | None:
     return "학원 수 확인 못 함" if focus else None
 
 
-def academy_note(level: int = 0, assumptions=(), relative_min: int | None = None) -> str:
+def academy_note(level: int = 0, assumptions=(), relative_min: int | None = None, rank: dict | None = None) -> str:
     """학군을 중시한 요약에서 학원 수를 한 번만 풀어 쓰는 주석. 순서를 바꿨거나 못 바꿨으면 그 사실을 맨 앞에 적는다
     (순서의 근거가 요약에 보여야 한다). level 2부터 기준 값 비교 괄호를 뺀다."""
     if ACADEMY_RANK_NOTE in assumptions:
         order = ACADEMY_RANK_SHORT if relative_min is None else ACADEMY_RANK_SHORT_REL.format(cut=relative_min)
         what = "학원 수는 등록 기준이라"
+        if (rank or {}).get("state") == "partial" and rank.get("uncounted"):
+            order += ACADEMY_PARTIAL_SHORT.format(n=rank["uncounted"])
     else:
         order = ACADEMY_SKIP_NOTE if ACADEMY_SKIP_NOTE in assumptions else ""
+        if order and level < 2 and (rank or {}).get("reason"):   # 못 센 까닭을 알아볼 수 있게 코드만 붙인다(키·주소는 담지 않는다)
+            order += ACADEMY_REASON_TAG.format(reason=rank["reason"])
         what = "학원 수는 반경 1km 입시·교과학원 등록 기준이라"
     text = f"{what} 영업 여부는 확인하지 않았어요"
     if level < 2:
@@ -1046,7 +1054,8 @@ def summary_parts(result: dict, level: int = 0) -> tuple[list[str], list[str]]:
         body += ["", *amenity_notes(cond, results, level)]
     assumed = result.get("assumptions") or ()
     if (academy_shown or ACADEMY_SKIP_NOTE in assumed) and level < 3:
-        body += ["", academy_note(level, assumed, (result.get("academy_rank") or {}).get("relative_min"))]
+        rank = result.get("academy_rank") or {}
+        body += ["", academy_note(level, assumed, rank.get("relative_min"), rank)]
     if results:
         absent = absent_line(result) if level < 2 else None
         if absent:

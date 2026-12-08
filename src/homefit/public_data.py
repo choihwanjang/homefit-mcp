@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import random
 import time
 from datetime import UTC, datetime, timedelta, timezone
 from urllib.parse import unquote
@@ -106,7 +107,41 @@ def index_rows(items: list[dict]) -> list[tuple]:
 
 STORES_PARALLEL = 2      # 상가정보 동시 호출 수(프로세스 전체). 학원 수·생활 가게 조회가 한꺼번에 몰리면 429가 났다(2026-12).
 RATE_LIMIT_RETRIES = 2   # 429면 0.5초, 1초 쉬고 다시
+STORES_RATE_LIMIT_RETRIES = 4   # 상가정보만: 0.5·1·2·4초(×0.8~1.3 흔들기) 쉬고 다시. 학원 수를 한꺼번에 셀 때 429가 잦았다(2026-12).
+ACADEMY_TIMEOUT = 8   # 학원 수 조회 한 번의 제한 시간(초). 기본 20초를 다 기다리면 단계 시간 상한을 넘기기 쉽다.
+# 상가정보 게이트웨이는 순간 호출이 몰리면(초당 10번 남짓) 429를 주고, 그 뒤 약 1분 동안 이 키의 상가정보 호출을
+# 모두 막는다(x-ratelimit-remaining 0, 2026-12-08 실측). 막힌 동안 다시 해 봐야 소용이 없으므로
+# (1) 보내는 간격을 STORES_MIN_INTERVAL초 이상으로 벌리고 (2) 429를 받으면 STORES_BLOCK_SECONDS 동안 상가정보 호출을 바로 실패로 돌린다.
+STORES_MIN_INTERVAL = 0.2
+STORES_BLOCK_SECONDS = 60.0
 _STORES_GATES: dict[int, asyncio.Semaphore] = {}
+_STORES_PACE: dict[str, float] = {"next": 0.0, "blocked_until": 0.0}
+_STORES_PACE_LOCKS: dict[int, asyncio.Lock] = {}
+
+
+def stores_pace_lock() -> asyncio.Lock:
+    loop_id = id(asyncio.get_running_loop())
+    lock = _STORES_PACE_LOCKS.get(loop_id)
+    if lock is None:
+        _STORES_PACE_LOCKS.clear()
+        lock = _STORES_PACE_LOCKS[loop_id] = asyncio.Lock()
+    return lock
+
+
+async def stores_wait_turn() -> None:
+    """상가정보 요청 시작 간격을 프로세스 전체에서 STORES_MIN_INTERVAL초 이상으로 둔다. 막힌 동안이면 바로 실패한다."""
+    loop = asyncio.get_running_loop()
+    if loop.time() < _STORES_PACE["blocked_until"]:
+        raise MapError("PUBLIC_HTTP_ERROR", "공공데이터 API가 HTTP 429를 반환했습니다.", details={"http_status": 429})
+    async with stores_pace_lock():
+        wait = _STORES_PACE["next"] - loop.time()
+        if wait > 0:
+            await asyncio.sleep(wait)
+        _STORES_PACE["next"] = loop.time() + STORES_MIN_INTERVAL
+
+
+def stores_block() -> None:
+    _STORES_PACE["blocked_until"] = asyncio.get_running_loop().time() + STORES_BLOCK_SECONDS
 
 
 def stores_gate() -> asyncio.Semaphore:
@@ -221,37 +256,51 @@ class PublicData:
             self.cache.put(path, params, result, ttl)
         return result
 
-    async def get_page(self, path: str, params: dict):
+    async def get_page(self, path: str, params: dict, timeout: float | None = None):
         """한 쪽을 받는다. 상가정보는 짧은 시간에 몰리면 429를 주므로 프로세스 전체에서 동시에 STORES_PARALLEL개만 보낸다."""
         if path != STORES_PATH:
-            return await self.get_page_once(path, params)
+            return await self.get_page_once(path, params, timeout)
         async with stores_gate():
-            return await self.get_page_once(path, params)
+            return await self.get_page_once(path, params, timeout)
 
-    async def get_page_once(self, path: str, params: dict):
-        """연결 실패·5xx는 잠깐 쉬고 한 번만 더 해 본다. 429(호출 빈도 제한)는 쉬는 시간을 늘려 가며 두 번까지 더 해 본다.
+    async def get_page_once(self, path: str, params: dict, timeout: float | None = None):
+        """연결 실패·5xx는 잠깐 쉬고 한 번만 더 해 본다. 429(호출 빈도 제한)는 쉬는 시간을 늘려 가며 더 해 본다
+        (상가정보는 네 번까지, 0.5·1·2·4초에 0.8~1.3배 흔들기. 다른 서비스는 두 번까지).
         한 달 치가 빠지면 그 동네 시세가 달라지고, 일부만 조회된 결과는 오래 기억하지 못한다."""
         attempt = 0
+        rate_retries = STORES_RATE_LIMIT_RETRIES if path == STORES_PATH else RATE_LIMIT_RETRIES
+        options = {} if timeout is None else {"timeout": timeout}
         while True:
             if self.calls >= self.max_calls:
                 raise MapError("PUBLIC_CALL_BUDGET", "공공데이터 요청 한도에 도달했습니다.", fatal=True)
+            if path == STORES_PATH and STORES_MIN_INTERVAL > 0:
+                await stores_wait_turn()
             self.calls += 1
             try:
-                response = await self.client.get(path, params=params)
-            except httpx.HTTPError:
+                response = await self.client.get(path, params=params, **options)
+            except httpx.HTTPError as error:
                 if not attempt:
                     attempt += 1
                     await asyncio.sleep(self.retry_wait)
                     continue
-                raise MapError("PUBLIC_UNAVAILABLE", "공공데이터 API에 연결할 수 없습니다.") from None
-            retry = (response.status_code == 429 and attempt < RATE_LIMIT_RETRIES) or (
+                # 진단용으로 예외 클래스 이름만 남긴다(오류 글에는 요청 주소·키가 섞일 수 있어 담지 않는다).
+                raise MapError("PUBLIC_UNAVAILABLE", "공공데이터 API에 연결할 수 없습니다.",
+                               details={"error_class": type(error).__name__}) from None
+            if path == STORES_PATH and response.status_code == 429 and STORES_MIN_INTERVAL > 0:
+                stores_block()   # 약 1분 동안 막히므로 다시 해 보지 않고 바로 실패로 돌린다
+                raise MapError("PUBLIC_HTTP_ERROR", "공공데이터 API가 HTTP 429를 반환했습니다.", details={"http_status": 429})
+            retry = (response.status_code == 429 and attempt < rate_retries) or (
                 response.status_code >= 500 and not attempt)
             if retry:
                 attempt += 1
-                await asyncio.sleep(self.retry_wait * attempt)
+                if path == STORES_PATH and response.status_code == 429:
+                    await asyncio.sleep(self.retry_wait * 2 ** (attempt - 1) * random.uniform(0.8, 1.3))
+                else:
+                    await asyncio.sleep(self.retry_wait * attempt)
                 continue
             if response.status_code != 200:
-                raise MapError("PUBLIC_HTTP_ERROR", f"공공데이터 API가 HTTP {response.status_code}를 반환했습니다.")
+                raise MapError("PUBLIC_HTTP_ERROR", f"공공데이터 API가 HTTP {response.status_code}를 반환했습니다.",
+                               details={"http_status": response.status_code})
             return response
 
     async def rents(self, house_type, region_code, month):
@@ -312,9 +361,21 @@ class PublicData:
             self.stale_used += 1
             return {**old, "from_cache": True, "stale": True}
 
+    def academy_cached(self, longitude, latitude):
+        """디스크 캐시에 새 값이 있으면 그 값, 없으면 None. 외부 호출을 하지 않는다(보관 기간이 지난 값은 쓰지 않는다)."""
+        if not self.cache:
+            return None
+        params = {"cx": round(float(longitude), 3), "cy": round(float(latitude), 3), "radius": ACADEMY_RADIUS_M,
+                  "indsSclsCd": ACADEMY_CODE, "type": "json"}
+        try:
+            return self.cache.get(ACADEMY_NAMESPACE, params)
+        except Exception:  # noqa: BLE001  보조 조회라 실패하면 없는 것으로 본다
+            return None
+
     async def fetch_academy(self, params: dict):
         at = datetime.now(UTC).isoformat()
-        response = await self.get_page(STORES_PATH, {**params, "serviceKey": self.key, "numOfRows": 1, "pageNo": 1})
+        response = await self.get_page(STORES_PATH, {**params, "serviceKey": self.key, "numOfRows": 1, "pageNo": 1},
+                                       timeout=ACADEMY_TIMEOUT)
         rows, total = self.parse_response(response.content)
         if any(row.get("indsSclsCd") != ACADEMY_CODE for row in rows):   # 필터가 듣지 않은 응답을 학원 수로 쓰지 않는다
             raise MapError("INVALID_PUBLIC_RESPONSE", "공공데이터 응답을 해석할 수 없습니다. 빈 결과로 처리하지 않습니다.")

@@ -24,3 +24,20 @@ def zone_data_is_opt_in(monkeypatch, tmp_path_factory):
     schools.reset_for_tests()
     yield
     schools.reset_for_tests()
+
+
+@pytest.fixture(autouse=True)
+def no_academy_retry_pause(monkeypatch):
+    """학원 수를 다시 세기 전에 쉬는 시간(실서비스 1초)은 테스트에서 기다리지 않는다."""
+    from homefit import home_search
+    monkeypatch.setattr(home_search, "ACADEMY_RETRY_PAUSE", 0)
+
+
+@pytest.fixture(autouse=True)
+def no_stores_pacing(monkeypatch):
+    """상가정보 호출 간격(실서비스 0.2초)과 429 뒤 1분 차단은 이 기능을 보는 테스트에서만 켠다."""
+    from homefit import public_data
+    monkeypatch.setattr(public_data, "STORES_MIN_INTERVAL", 0)
+    public_data._STORES_PACE.update(next=0.0, blocked_until=0.0)
+    yield
+    public_data._STORES_PACE.update(next=0.0, blocked_until=0.0)

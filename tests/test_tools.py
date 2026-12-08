@@ -266,3 +266,65 @@ async def test_search_is_given_room_for_a_single_household_first_run(engine):
     await server.run_search(same_request())
     kakao_limit, public_limit = engine["limits"][0]
     assert public_limit >= 300 and kakao_limit >= 500
+
+
+# ---- v0.9.1 일부만 조회된 결과(degraded) -------------------------------------
+DEGRADED = {"status": "ok", "results": [{"name": "A동", "rank": 1}], "unverified": [], "report_markdown": "## 일부",
+            "degraded": [{"part": "academy", "code": "PUBLIC_HTTP_ERROR:429", "count": 2}]}
+
+
+def test_a_degraded_result_is_not_settled_and_the_last_one_is_shown_in_server_info():
+    assert not server.settled({"status": "ok", "results": [], "unverified": [], "degraded": DEGRADED["degraded"]})
+    assert server.settled({"status": "ok", "results": [], "unverified": [], "degraded": []})
+    server.note_degraded(DEGRADED)
+    last = server.get_server_info()["last_degraded"]
+    assert last["parts"] == [{"part": "academy", "code": "PUBLIC_HTTP_ERROR:429", "count": 2}] and last["at"]
+    server.clear_caches()
+    assert server.get_server_info()["last_degraded"] is None
+
+
+async def test_degraded_results_are_kept_ten_minutes_even_when_the_ranking_order_was_the_commute_order(engine):
+    engine["result"] = dict(DEGRADED)
+    await server.run_search(same_request())
+    ((expires, _),) = server.RESULT_CACHE.items.values()
+    assert expires - server.RESULT_CACHE.clock() <= server.UNSETTLED_CACHE_SECONDS
+    assert server.get_server_info()["last_degraded"]["parts"][0]["part"] == "academy"
+
+
+async def test_asking_again_without_focus_after_a_minute_searches_again_but_focus_uses_the_cache(engine):
+    engine["result"] = dict(DEGRADED)
+    key = server.cache_key(same_request())
+    await server.answer(REQUEST)
+    assert engine["calls"] == 1 and key in server.UNSETTLED_AT
+    await server.answer(REQUEST)
+    assert engine["calls"] == 1   # 1분이 안 지났으면 캐시
+    server.UNSETTLED_AT[key] -= server.UNSETTLED_RETRY_SECONDS + 1
+    server.drop_stale_unsettled(same_request())
+    await server.run_search(same_request())
+    assert engine["calls"] == 2
+    # focus가 있는 질문은 오래됐어도 같은 순서를 보게 캐시를 쓴다
+    server.UNSETTLED_AT[key] -= server.UNSETTLED_RETRY_SECONDS + 1
+    text = await server.agent_text(REQUEST, focus="없는동네")
+    assert engine["calls"] == 2 and "(HomeFit 결과 끝" in text
+    # focus 없는 질문이 다시 오면 그때 다시 조회한다
+    await server.agent_text(REQUEST)
+    assert engine["calls"] == 3
+
+
+async def test_settled_results_are_never_dropped_by_the_retry_rule(engine):
+    await server.run_search(same_request())
+    assert server.cache_key(same_request()) not in server.UNSETTLED_AT
+    assert server.drop_stale_unsettled(same_request()) is False
+    await server.run_search(same_request())
+    assert engine["calls"] == 1
+
+
+async def test_an_unsettled_result_lifted_from_the_disk_cache_stays_ten_minutes(engine, monkeypatch):
+    monkeypatch.setattr(server, "RESULT_DISK_CACHE", True)
+    key = server.cache_key(same_request())
+    server.disk_result_put(key, {**DEGRADED, "status": "ok"}, 6 * 3600)   # 예전 판이 6시간으로 적어 둔 경우
+    again = await server.run_search(same_request())
+    assert again["cached"] is True and engine["calls"] == 0
+    ((expires, _),) = server.RESULT_CACHE.items.values()
+    assert expires - server.RESULT_CACHE.clock() <= server.UNSETTLED_CACHE_SECONDS
+    assert key in server.UNSETTLED_AT
