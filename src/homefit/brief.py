@@ -13,6 +13,7 @@ import os
 import re
 from datetime import date
 
+from . import amenities as amenity_data
 from .conditions import PREFERENCE_NOTES, josa
 from .market import rent_extra_for, rent_per_1000_man
 from .report import (
@@ -89,7 +90,7 @@ def build_given(raw) -> dict:
     return {"household": raw.household is not None or bool(family and (family.kids or family.stage)),
             "area_m2": raw.area_m2 is not None, "house_types": raw.house_types is not None,
             "top_k": "top_k" in raw.model_fields_set and raw.top_k != 5,
-            "region_queries": raw.region_queries is not None, "school_focus": bool(raw.school_focus),
+            "region_queries": raw.region_queries is not None, "school_focus": bool(raw.school_focus), "amenities": bool(raw.amenities),
             "places": [{"label": not is_auto_label(w), "arrive_by": w.arrive_by is not None,
                         "max_min": w.max_min is not None, "days_per_week": w.days_per_week is not None}
                        for w in raw.workplaces]}
@@ -167,6 +168,8 @@ def resume_line(cond: dict, given: dict) -> str:
     goal = cond.get("ranking_goal")
     if goal:
         more.append({"cost": "비용 우선", "commute": "통근 우선", "academy": "학원 접근성 우선"}[goal])
+    if given.get("amenities") and cond.get("amenities"):
+        more.append("·".join(cond["amenities"]) + " 가까이")
     for preference in cond.get("preferences") or ():
         more.append({"school_distance": "학교 가까움", "safety": "밤길 안전", "school_quality": "학군·학교 수준 중요"}[preference])
     priority = cond.get("priority") or "both"
@@ -327,12 +330,15 @@ def wants_school(cond: dict, given: dict) -> bool:
 ACADEMY_REFERENCE = (("대치역", 861), ("신림역", 89))   # 같은 방법으로 잰 기준 값(반경 1km 입시·교과학원 수)
 ACADEMY_REFERENCE_MONTH = "2026-12"
 ACADEMY_RANK_NOTE = ("학원 접근성이 중요해서, 조건에 맞는 동네 안에서는 반경 1km 입시·교과학원이 200곳 이상인 동네, "
-                     "90곳 이상인 동네, 그 밖의 순서로 두고 같은 구간에서는 통근이 짧은 순서로 정했어요.")
+                     "90곳 이상인 동네, 그 밖의 순서로 두고, 90곳 미만인 동네끼리는 그중 가장 많은 곳의 절반 이상인 동네를 앞에 뒀어요"
+                     "(가장 많은 곳이 20곳 미만이면 나누지 않아요). 같은 구간에서는 통근이 짧은 순서로 정했어요.")
 ACADEMY_SKIP_NOTE = "입시·교과학원 수를 확인하지 못한 동네가 있어 순서는 통근 기준 그대로예요."
 # 요약용 짧은 문구. 순서를 바꿨는지는 위 긴 문구가 assumptions에 들어 있는지로 알아본다(report·home_search가 그 긴 문구를 쓴다).
 ACADEMY_DETAIL_NOTE = "입시·교과학원 수는 대표 단지 반경 1km 등록 기준이라 영업 여부는 확인하지 않았어요."
 ACADEMY_RANK_SHORT = ("학원 접근성이 중요해서 반경 1km 입시·교과학원이 200곳 이상, 90곳 이상, 그 밖의 순서로 두고 "
                       "같은 구간은 통근 순으로 정했어요.")
+ACADEMY_RANK_SHORT_REL = ("학원 접근성이 중요해서 반경 1km 입시·교과학원이 200곳 이상, 90곳 이상, 그 밖의 순서로 두고, "
+                          "그 밖의 동네끼리는 가장 많은 곳의 절반({cut}곳) 이상을 앞에 뒀어요. 같은 구간은 통근 순이에요.")
 
 
 def academy_piece(item: dict, focus: bool) -> str | None:
@@ -348,11 +354,12 @@ def academy_piece(item: dict, focus: bool) -> str | None:
     return "학원 수 확인 못 함" if focus else None
 
 
-def academy_note(level: int = 0, assumptions=()) -> str:
+def academy_note(level: int = 0, assumptions=(), relative_min: int | None = None) -> str:
     """학군을 중시한 요약에서 학원 수를 한 번만 풀어 쓰는 주석. 순서를 바꿨거나 못 바꿨으면 그 사실을 맨 앞에 적는다
     (순서의 근거가 요약에 보여야 한다). level 2부터 기준 값 비교 괄호를 뺀다."""
     if ACADEMY_RANK_NOTE in assumptions:
-        order, what = ACADEMY_RANK_SHORT, "학원 수는 등록 기준이라"
+        order = ACADEMY_RANK_SHORT if relative_min is None else ACADEMY_RANK_SHORT_REL.format(cut=relative_min)
+        what = "학원 수는 등록 기준이라"
     else:
         order = ACADEMY_SKIP_NOTE if ACADEMY_SKIP_NOTE in assumptions else ""
         what = "학원 수는 반경 1km 입시·교과학원 등록 기준이라"
@@ -362,6 +369,78 @@ def academy_note(level: int = 0, assumptions=()) -> str:
         text += f"(같은 방법으로 {name1} 주변 {n1:,}곳, {name2} 주변 {n2:,}곳)"
     text += "."
     return f"{order} {text}" if order else text
+
+
+# ---------------------------------------------------------------------------
+# 가까이 있기를 바란 시설 조각 (표시 전용: 순서에는 쓰지 않는다)
+# ---------------------------------------------------------------------------
+AMENITY_UNKNOWN = amenity_data.UNKNOWN
+def amenity_count(life: dict, name: str):
+    """(개수, 이상 여부) / 조회가 실패했으면 AMENITY_UNKNOWN / 이번 조회에 없는 시설이면 None."""
+    return amenity_data.count_of(life, name)
+
+
+def amenity_phrase(name: str, value) -> str:
+    return amenity_data.phrase(name, value)
+
+
+def default_amenities(cond: dict, life: dict) -> list[str]:
+    """말하지 않았을 때 가구에 맞게 기본으로 보여 줄 시설. 조회된 것만 쓴다."""
+    household = cond.get("household")
+    # 아이 시설은 아이가 있는 가족에게만 기본으로 보인다(신혼의 아이 주의를 숨기는 규칙과 같은 기준). 신혼은 말했을 때만.
+    names = ["편의점", "빨래방"] if household == "1인" else ["어린이집", "소아과"] if household == "가족" else []
+    return [name for name in names if amenity_count(life, name) is not None]
+
+
+def amenity_piece(item: dict, cond: dict) -> tuple[str | None, bool]:
+    """('500m 안 편의점 6곳·빨래방 2곳 · 1km 안 약국 3곳', 말한 시설이 있는가). 말한 시설이 있으면 그것만 보여 준다.
+    같은 반경은 한 묶음으로 쓴다. 이번 조회에 없는 시설은 조각에서 뺀다. 말한 시설이 모두 확인 못 함이면 한 덩이로 줄인다."""
+    life = item.get("life") or {}
+    said = list(cond.get("amenities") or [])
+    names = said or default_amenities(cond, life)
+    groups: dict[str, list[str]] = {}
+    values = {name: amenity_count(life, name) for name in names}
+    values = {name: value for name, value in values.items() if value is not None}
+    if said and values and all(value == AMENITY_UNKNOWN for value in values.values()):
+        return "·".join(values) + " 확인 못 함", True
+    for name, value in values.items():
+        groups.setdefault(amenity_data.radius_text(name), []).append(amenity_phrase(name, value))
+    pieces = [f"{radius} 안 " + "·".join(phrases) for radius, phrases in sorted(groups.items(), key=lambda g: amenity_data.radius_value(g[0]))]
+    return (" · ".join(pieces) or None), bool(said)
+
+
+def amenity_notes(cond: dict, results: list[dict], level: int = 0) -> list[str]:
+    """말한 시설을 풀어 쓰는 주석(요약에서 한 번). 이번에 조회하지 않은 시설은 따로 알린다."""
+    said = list(cond.get("amenities") or [])
+    lives = [item.get("life") or {} for item in results]
+    seen = [name for name in said if any(amenity_count(life, name) is not None for life in lives)]
+    missing = [name for name in said if name not in seen]
+    notes = []
+    if seen:
+        radii = "·".join(dict.fromkeys(amenity_data.radius_text(name) for name in
+                                       sorted(seen, key=lambda n: amenity_data.AMENITY_SPECS[n].radius_m)))
+        shops = [name for name in seen if amenity_data.AMENITY_SPECS[name].source == "shop"]
+        maps_ = [name for name in seen if name not in shops]
+        names = "·".join(seen)
+        if shops and maps_:
+            map_names, shop_names = "·".join(maps_), "·".join(shops)
+            basis = (f"{map_names}{josa(map_names, '은', '는')} 지도 등록, "
+                     f"{shop_names}{josa(shop_names, '은', '는')} 업종 등록 기준이라")
+        else:
+            basis = "가게 수는 업종 등록 기준이라" if shops else "시설 수는 지도 등록 기준이라"
+        text = f"말씀하신 {names}{josa(names, '은', '는')} 대표 단지 {radii} 안 개수예요. {basis} 영업 여부는 확인하지 않았어요."
+        if level < 2:
+            if "병원" in seen:
+                text += " 병원 수에는 의원·치과·한의원·동물병원이 함께 들어 있어요."
+            if "은행" in seen:
+                text += " 은행 수에는 현금인출기가 함께 들어 있을 수 있어요."
+            if "도서관" in seen:
+                text += " 도서관 수에는 아파트 작은도서관이 함께 들어 있어요."
+        notes.append(text)
+    if missing:
+        names = "·".join(missing)
+        notes.append(f"말씀하신 {names}{josa(names, '은', '는')} 이번에 확인하지 못했어요. 지도에서 직접 확인하세요.")
+    return notes
 
 
 def misses_text(item: dict, cond: dict) -> str:
@@ -545,7 +624,8 @@ def lead_pieces(item: dict, result: dict, group_items: list[dict], budget_given:
 
 def bullet_line(item: dict, cond: dict, given: dict, group: str, budget_given: bool,
                 with_life: bool = True, with_caution: bool = True, lead: list[str] | None = None,
-                skip_station: bool = False, link: str | None = None, with_academy: bool | None = None) -> str:
+                skip_station: bool = False, link: str | None = None, with_academy: bool | None = None,
+                with_amenity: bool = False, with_school: bool | None = None, compact_school: bool = False) -> str:
     pieces = []
     if group == "alt" and item.get("misses"):
         pieces.append(misses_text(item, cond))
@@ -555,17 +635,24 @@ def bullet_line(item: dict, cond: dict, given: dict, group: str, budget_given: b
         station = None if skip_station else station_piece(item)
         if station:
             pieces.append(station)
-        if wants_school(cond, given) and (item.get("life") or {}).get("school"):
-            school = school_brief(item["life"]["school"])
-            if school:
-                pieces.append(school)
+    amenity, _named = amenity_piece(item, cond) if with_amenity else (None, False)
+    if amenity:
+        pieces.append(amenity)
+    if (with_life if with_school is None else with_school) and wants_school(cond, given) and (item.get("life") or {}).get("school"):
+        school = school_brief(item["life"]["school"], compact=compact_school)
+        pieces.append(school or "통학구역 확인 못 함")
     focus = cond.get("school_focus") is True   # 학원 수는 학군을 중시했을 때만 요약에 낸다(상세 생활 줄에는 늘 있다)
     academy = academy_piece(item, focus) if focus and (with_life if with_academy is None else with_academy) else None
     if academy:
         pieces.append(academy)
     if with_caution:
         # 참고 묶음은 묶음 제목과 계약 조각이 '계약이 적다'를 이미 말하므로 같은 뜻의 시세 주의(order 12·40)를 뺀다
-        pieces += short_cautions(item, cond, 1, skip_orders=(12, 40) if group == "thin" else ())
+        skip = (12, 40) if group == "thin" else ()
+        if amenity and "편의점 없음" in amenity:
+            skip += (55,)   # 편의점 0곳을 위 조각이 이미 말했다
+        if amenity and any(f"{name} 없음" in amenity for name in cond.get("amenities") or []):
+            skip += (57,)   # 말한 시설 0곳도 위 조각이 이미 말했다
+        pieces += short_cautions(item, cond, 1, skip_orders=skip)
     link = link or (item.get("links") or {}).get("naver_land_map")
     if link:
         pieces.append(f"[매물 지도]({link})")
@@ -918,6 +1005,8 @@ def summary_parts(result: dict, level: int = 0) -> tuple[list[str], list[str]]:
     alts = [item for item in results if group_of(item) == "alt"]
     school_seen = False
     focus = cond.get("school_focus") is True
+    said_amenity = bool(cond.get("amenities"))
+    with_school = level <= 4   # 통학구역 조각은 가족에게 4단계까지 남긴다(wants_school일 때만 실제로 쓰인다)
     academy_shown = False
     for title, items in ((GROUP_FIT, main), (GROUP_MORE, more), (GROUP_THIN, thins), (GROUP_ALT, alts)):
         if not items:
@@ -937,21 +1026,27 @@ def summary_parts(result: dict, level: int = 0) -> tuple[list[str], list[str]]:
             with_life = not (level >= 3 and group != "alt") and not (level >= 5)
             # 학군을 중시했으면 학원 수 조각은 4단계까지 남긴다(순서에 쓴 값이라). 아니면 생활 조각과 함께 빠진다.
             with_academy = focus and (with_life or level <= 4)
+            # 말한 시설은 4단계까지 남기고, 가구 기본 시설 조각은 2단계에서 가장 먼저 뺀다
+            with_amenity = (level <= 4) if said_amenity else (with_life and level < 2)
             bullets.append(bullet_line(item, cond, given, group, budget_given, with_life=with_life,
                                        with_caution=not (level >= 5 and group != "alt"),
-                                       lead=lead, skip_station=used_line, link=link, with_academy=with_academy))
+                                       lead=lead, skip_station=used_line, link=link, with_academy=with_academy,
+                                       with_amenity=with_amenity, with_school=with_school,
+                                       compact_school=level >= 3))
             academy_shown |= with_academy and (item.get("life") or {}).get("academy_edu_1km", {}).get("status") in (
                 "verified", "partial")
         body += ["", *bullets]
-        if (title != GROUP_ALT and not school_seen and level < 3
+        if (title != GROUP_ALT and not school_seen and level <= 4
                 and any(school_brief_in(item, cond, given) for item in items)):
-            body += ["", school_note(results)]
+            body += ["", school_note(results, level)]
             school_seen = True
     if not school_seen and any(school_brief_in(item, cond, given) for item in alts) and level < 2:
-        body += ["", school_note(results)]
+        body += ["", school_note(results, level)]
+    if said_amenity and level < 3:
+        body += ["", *amenity_notes(cond, results, level)]
     assumed = result.get("assumptions") or ()
     if (academy_shown or ACADEMY_SKIP_NOTE in assumed) and level < 3:
-        body += ["", academy_note(level, assumed)]
+        body += ["", academy_note(level, assumed, (result.get("academy_rank") or {}).get("relative_min"))]
     if results:
         absent = absent_line(result) if level < 2 else None
         if absent:
@@ -981,7 +1076,9 @@ def school_brief_in(item: dict, cond: dict, given: dict) -> bool:
     return bool(school and wants_school(cond, given) and school_brief(school))
 
 
-def school_note(results: list[dict]) -> str:
+def school_note(results: list[dict], level: int = 0) -> str:
+    if level >= 3:
+        return "학교는 통학구역 자료 기준이에요. 계약 전에 집 주소로 확인하세요."
     month = zone_basis_month(results)
     zone = f"통학구역({month} 자료)" if month else "통학구역"
     return f"학교는 {zone}·학교알리미 기준이에요. 계약 전에 집 주소로 통학구역을 확인하세요(schoolzone.emac.kr)."

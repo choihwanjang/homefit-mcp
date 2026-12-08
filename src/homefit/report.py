@@ -10,6 +10,7 @@ import re
 from datetime import date
 from decimal import Decimal
 
+from . import amenities as amenity_data
 from .conditions import josa
 from .market import DEPOSIT_STRETCH, DEPOSIT_STRETCH_MIN_MAN, dong_name
 from .school_report import basis_line, school_cell, school_points
@@ -139,6 +140,9 @@ def life_text(life: dict | None, with_school: bool = True) -> str:
     shops = shops_text(life.get("stores_500m"))
     if shops:
         parts.append(shops)
+    named = amenity_data.named_text(life)
+    if named:
+        parts.append(named)
     return " · ".join(parts) or "확인 불가"
 
 
@@ -773,7 +777,17 @@ def collect_points(item: dict, cond: dict, station_note: bool = True) -> list[tu
     if _count(life, "academy_edu_1km") == 0:
         add(36, "아이", "1km 안에 입시·교과학원이 없어요. 학원을 어디로 다닐지 확인하세요.")
     if _count(life, "convenience_500m") == 0:
-        add(55, "생활", "500m 안에 편의점이 없어요. 밤에 들를 가게가 있는지 확인하세요.")
+        add(55, "생활", "500m 안에 편의점이 없어요. 밤에 들를 가게가 있는지 확인하세요.", "편의점 500m 안 없음")
+    for name in cond.get("amenities") or []:
+        # 말한 시설이 자료를 끝까지 받고도 정확히 0곳일 때만(이상·확인 못 함은 없다고 말하지 않는다)
+        if amenity_data.count_of(life, name) != (0, False):
+            continue
+        # 이미 같은 말을 하는 기존 주의(편의점 55·어린이집 35·마트 56·소아과 30/32)와 겹치지 않게 한다
+        spec = amenity_data.AMENITY_SPECS[name]
+        if spec.reuse_key and life.get(spec.reuse_key) is not None and (
+                name in ("편의점", "어린이집", "소아과") or (name == "마트" and (life["mart"].get("count_far") == 0))):
+            continue
+        add(57, "생활", f"{amenity_data.radius_text(name)} 안에 {name}{josa(name, '이', '가')} 없어요. 가까운 곳을 지도에서 확인하세요.")
 
     stations = station_stations(life)
     if no_station(item):

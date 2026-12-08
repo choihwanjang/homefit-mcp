@@ -276,7 +276,7 @@ async def test_academy_bands_reorder_fits_inside_the_same_group_and_never_cross_
     assert [r["name"] for r in result["results"]] == ["종로구 A동", "종로구 B동", "종로구 C동"]
     assert [r["fits"] for r in result["results"]] == [True, True, False]
     assert ACADEMY_RANK_NOTE in result["assumptions"]
-    assert result["rules_version"] == 9
+    assert result["rules_version"] == 11
     life = result["results"][0]["life"]["academy_edu_1km"]
     assert life["count"] == 250 and life["radius_m"] == 1000 and life["status"] == "verified"
     assert "_academy" not in result["results"][0] and "_academy_band" not in result["results"][0]
@@ -363,3 +363,148 @@ def test_uncounted_fit_goes_after_every_counted_fit_when_bands_are_used():
     searcher.academy_bands = {}
     searcher.sort_items(items)
     assert [d["key"] for d in items] == ["near_uncounted", "low", "top"]
+
+
+# ---------------------------------------------------------------------------
+# v0.9.0 학원 상대 구간: 90곳 미만 동네끼리 가장 많은 곳의 절반으로 나눈다
+# ---------------------------------------------------------------------------
+def test_academy_bands_for_splits_the_low_group_by_half_of_the_top():
+    from homefit.home_search import ACADEMY_UNCOUNTED, academy_bands_for
+    counts = {"a": 67, "b": 9, "c": 60, "d": 31, "e": 67}
+    bands, cut = academy_bands_for(counts)
+    assert [bands[k] for k in "abcde"] == [2, 3, 2, 3, 2] and cut == 34
+    bands, cut = academy_bands_for({"a": 19, "b": 5})
+    assert bands == {"a": 2, "b": 2} and cut is None   # 가장 많은 곳이 20곳 미만이면 나누지 않는다
+    bands, cut = academy_bands_for({"a": 861, "b": 67, "c": 9})
+    assert [bands[k] for k in "abc"] == [0, 2, 3] and cut == 34   # 절대 구간이 항상 먼저
+    bands, cut = academy_bands_for({"a": 40, "b": 40})
+    assert bands == {"a": 2, "b": 2} and cut == 20   # 동률은 모두 앞쪽
+    bands, cut = academy_bands_for({"a": 67})
+    assert bands == {"a": 2} and cut is None   # 한 곳뿐이면 나누지 않는다
+    assert academy_bands_for({}) == ({}, None) and ACADEMY_UNCOUNTED == 4
+
+
+def test_uncounted_goes_after_the_relative_low_band_and_cost_goal_ignores_bands():
+    from homefit.home_search import Searcher, academy_bands_for
+    searcher = Searcher(conditions(), [], [], None, None, None, [], None)
+
+    def item(key, minutes):
+        return {"key": key, "fits": True, "strict_solid": True, "evidence": "충분", "miss_score": 0.0,
+                "commute": {"남편": minutes, "아내": minutes}, "price": {"median_man": 1000}}
+    # 통근이 짧은 순서: 수원(67)·판교(9)·성남(60)·용인(31)·미집계. 판교의 9곳은 같은 구간(90곳 미만)이라도 뒤로 간다.
+    items = [item("suwon", 10), item("pangyo", 15), item("seongnam", 20), item("yongin", 25), item("none", 30)]
+    searcher.academy_bands, searcher.academy_cut = academy_bands_for({"suwon": 67, "pangyo": 9, "seongnam": 60, "yongin": 31})
+    searcher.sort_items(items)
+    assert [d["key"] for d in items] == ["suwon", "seongnam", "pangyo", "yongin", "none"]
+    cost = Searcher(HomeConditions(**{**conditions().model_dump(exclude_none=True), "school_focus": True,
+                                      "ranking_goal": "cost"}), [], [], None, None, None, [], None)
+    cost.academy_bands = searcher.academy_bands
+    before = sorted(items, key=lambda d: d["commute"]["남편"])
+    cost.sort_items(before)
+    assert [d["key"] for d in before] == ["suwon", "pangyo", "seongnam", "yongin", "none"]   # 비용 우선은 구간을 쓰지 않는다
+
+
+async def test_relative_band_reorders_low_dongs_and_is_reported():
+    from homefit.brief import ACADEMY_RANK_SHORT_REL
+    from homefit.home_search import ACADEMY_RANK_NOTE
+    # 통근 순서는 B, A. 둘 다 90곳 미만이고 가장 많은 곳이 67곳이라 절반(34곳) 미만인 B(20곳)가 A(67곳)보다 뒤로 간다.
+    public = AcademyPublic({127.01: 67, 127.02: 20})
+    result = await search(focus_conditions(), DongMaps(), FakeRoutes(), public, now=NOW)
+    assert [r["name"] for r in result["results"]][:2] == ["종로구 A동", "종로구 B동"]
+    assert ACADEMY_RANK_NOTE in result["assumptions"]
+    assert result["academy_rank"] == {"relative_min": 34}
+    assert ACADEMY_RANK_SHORT_REL.format(cut=34) in result["summary_markdown"]
+    assert "절반(34곳) 이상" in result["summary_markdown"]
+
+
+async def test_academy_rank_has_no_relative_min_without_split_or_focus():
+    public = AcademyPublic({127.01: 19, 127.02: 5})
+    result = await search(focus_conditions(), DongMaps(), FakeRoutes(), public, now=NOW)
+    assert result["academy_rank"] == {"relative_min": None}
+    plain = await search(conditions(), DongMaps(), FakeRoutes(), AcademyPublic(), now=NOW)
+    assert plain["academy_rank"] == {"relative_min": None}
+    cost = await search(focus_conditions(ranking_goal="cost"), DongMaps(), FakeRoutes(), AcademyPublic({127.01: 67, 127.02: 20}),
+                        now=NOW)
+    base = await search(focus_conditions(ranking_goal="cost", school_focus=None), DongMaps(), FakeRoutes(), AcademyPublic(), now=NOW)
+    assert [r["name"] for r in cost["results"]] == [r["name"] for r in base["results"]]   # 비용 우선이면 순서가 같다
+
+
+# ---------------------------------------------------------------------------
+# v0.9.0 확장: 말한 시설을 가구와 무관하게 센다(표시 전용)
+# ---------------------------------------------------------------------------
+class AmenityMaps(FakeMaps):
+    """카카오 분류 호출을 (코드, 검색어)로 적고, 코드별 개수·치명적 오류를 정할 수 있다."""
+
+    def __init__(self, counts=None, fatal_codes=()):
+        self.log, self.counts, self.fatal_codes = [], counts or {}, set(fatal_codes)
+
+    async def category(self, center, code, radius, query=None):
+        from homefit.kakao import MapError
+        self.log.append((code, query))
+        if code in self.fatal_codes:
+            raise MapError("MAP_QUOTA_EXCEEDED", "카카오 API 호출 한도에 도달했습니다.", fatal=True)
+        return {"status": "verified", "count": self.counts.get(code, 0), "places": [], "radius_m": radius,
+                "pageable_count": 45, "retrieved_at": NOW.isoformat()}
+
+    async def keyword_near(self, point, query, radius):
+        self.log.append(("KW", query))
+        return {"status": "verified", "count": 3, "radius_m": radius, "retrieved_at": NOW.isoformat(),
+                "places": [{"name": "가", "category_name": "여행 > 공원"}, {"name": "공원부동산", "category_name": "부동산"},
+                           {"name": "나", "category_name": "여행 > 공원 > 도시근린공원"}]}
+
+
+def solo(amenities=None):
+    """1인가구: 편의점·약국을 기본으로 조회하는 조건."""
+    base = conditions().model_dump(exclude_none=True)
+    return HomeConditions(**{**base, "household": "1인", **({"amenities": amenities} if amenities else {})})
+
+
+def with_amenities(amenities, household=None):
+    base = conditions().model_dump(exclude_none=True)
+    return HomeConditions(**{**base, "amenities": amenities, **({"household": household} if household else {})})
+
+
+async def test_family_named_amenities_add_two_kakao_calls_per_shown_dong_and_never_change_the_order():
+    plain_maps, named_maps = AmenityMaps(), AmenityMaps({"PM9": 4, "CS2": 9})
+    family = {"household": "가족"}
+    plain = await search(HomeConditions(**{**conditions().model_dump(exclude_none=True), **family}), plain_maps,
+                         FakeRoutes(), FakePublic(), now=NOW)
+    named = await search(with_amenities(["약국", "편의점"], "가족"), named_maps, FakeRoutes(), FakePublic(), now=NOW)
+    assert [r["name"] for r in named["results"]] == [r["name"] for r in plain["results"]]
+    shown = len(named["results"])
+    assert len(named_maps.log) - len(plain_maps.log) == 2 * shown
+    for item in named["results"]:
+        got = item["life"]["named"]
+        assert got["약국"]["count"] == 4 and got["약국"]["radius_m"] == 1000 and got["약국"]["basis"] == "map"
+        assert got["편의점"]["count"] == 9 and got["편의점"]["at_least"] is False and got["편의점"]["reused"] is None
+    assert all("named" not in item["life"] for item in plain["results"])
+
+
+async def test_one_person_named_amenity_reuses_the_default_lookup_and_shops_cost_no_call():
+    base_maps = AmenityMaps({"CS2": 6})
+    await search(solo(), base_maps, FakeRoutes(), FakePublic(), now=NOW)
+    maps, public = AmenityMaps({"CS2": 6}), FakePublic()
+    result = await search(solo(["편의점", "빨래방", "미용실"]), maps, FakeRoutes(), public, now=NOW)
+    assert maps.log == base_maps.log   # 편의점은 옮겨 쓰고 가게형(빨래방·미용실)은 이미 받은 상가 행에서 센다
+    named = result["results"][0]["life"]["named"]
+    assert named["편의점"]["count"] == 6 and named["편의점"]["reused"] == "convenience_500m"
+    assert named["빨래방"]["basis"] == "shop" and named["빨래방"]["count"] == 0 and named["미용실"]["count"] == 0
+    assert named["빨래방"]["radius_m"] == 500
+
+
+async def test_kw_amenity_counts_only_matching_category_names_and_says_at_least_when_more_exist():
+    maps = AmenityMaps()
+    result = await search(with_amenities(["공원"]), maps, FakeRoutes(), FakePublic(), now=NOW)
+    park = result["results"][0]["life"]["named"]["공원"]
+    assert park["count"] == 2 and park["at_least"] is False and park["radius_m"] == 1000   # 공원부동산은 센 곳에서 빠진다
+    assert ("KW", "공원") in maps.log
+
+
+async def test_fatal_error_inside_named_lookup_keeps_the_search_and_skips_the_rest():
+    maps = AmenityMaps(fatal_codes={"CE7"})
+    result = await search(solo(["카페", "병원"]), maps, FakeRoutes(), FakePublic(), now=NOW)
+    assert result["status"] in ("ok", "partial") and result["results"]
+    for item in result["results"]:
+        named = item["life"]["named"]
+        assert named["카페"]["status"] == "unverified" and named["병원"]["status"] == "unverified"
+    assert not any(code == "HP8" for code, _ in maps.log)   # 첫 치명적 오류 뒤 남은 말한 시설 호출은 건너뛴다

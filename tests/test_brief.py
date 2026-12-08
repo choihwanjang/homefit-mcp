@@ -391,3 +391,262 @@ def test_academy_order_rule_or_skip_is_stated_in_the_summary():
     assert ACADEMY_SKIP_NOTE in text and "같은 방법으로" in text and "반경 1km 입시·교과학원 등록 기준" in text
     plain = with_academy(result())
     assert ACADEMY_RANK_NOTE not in render_summary(plain) and ACADEMY_SKIP_NOTE not in render_summary(plain)
+
+
+# ---------------------------------------------------------------------------
+# v0.9.0 가까이 원한 시설 조각, 가족 통학구역 조각
+# ---------------------------------------------------------------------------
+def with_shops(data, household="1인", amenities=None, convenience=6, coin=2, status="verified"):
+    data["conditions"]["household"] = household
+    data["conditions"]["amenities"] = amenities
+    if amenities:
+        data["given"]["amenities"] = True
+    for item in data["results"]:
+        life = item["life"]
+        life["convenience_500m"] = {"status": "verified", "count": convenience, "radius_m": 500}
+        life["stores_500m"] = {"status": status, "show": ["코인세탁", "헬스"],
+                               "counts": {"코인세탁": coin, "헬스": 3, "반찬": 1, "빵": 0}} if status != "unverified" else {
+            "status": "unverified", "show": ["코인세탁", "헬스"]}
+    return data
+
+
+def body_of(data, level):
+    return "\n".join(summary_parts(data, level)[0])
+
+
+def test_default_amenity_piece_for_one_person_is_grouped_by_radius():
+    text = render_summary(with_shops(result()))
+    assert "500m 안 편의점 6곳·빨래방 2곳" in text
+    assert "마트" not in text.split("### 조건을 조금 벗어난")[0].split("[매물 지도]")[0]   # 말하지 않은 시설은 기본 둘뿐이다
+
+
+def test_said_amenities_replace_the_default_and_zero_is_told():
+    data = with_shops(result(), amenities=["빨래방", "헬스장"], coin=0)
+    text = render_summary(data)
+    assert "500m 안 빨래방 없음·헬스장 3곳" in text and "편의점 6곳" not in text
+    assert "말씀하신 빨래방·헬스장은 대표 단지 500m 안 개수예요. 가게 수는 업종 등록 기준이라 영업 여부는 확인하지 않았어요." in text
+    assert text.count("말씀하신") == 1   # 주석은 한 번
+    partial = render_summary(with_shops(result(), amenities=["빨래방"], status="partial"))
+    assert "빨래방 2곳 이상" in partial
+    failed = render_summary(with_shops(result(), amenities=["빨래방"], status="unverified"))
+    assert "빨래방 확인 못 함" in failed
+
+
+def test_said_amenity_not_looked_up_is_left_out_and_noted():
+    data = with_shops(result(), amenities=["편의점", "약국"])   # 약국은 1인가구만 조회하는데 이 결과에는 없다
+    text = render_summary(data)
+    line = next(line for line in text.splitlines() if line.startswith("- **관악구 봉천동**"))
+    assert "500m 안 편의점 6곳" in line and "약국" not in line
+    assert "말씀하신 약국은 이번에 확인하지 못했어요. 지도에서 직접 확인하세요." in text
+    assert "말씀하신 편의점은 대표 단지 500m 안 개수예요." in text
+
+
+def test_mart_and_pediatrics_use_the_one_km_count_and_capped_counts_say_at_least():
+    data = with_shops(result(), household="신혼", amenities=["마트", "소아과"])
+    text = render_summary(data)
+    assert "1km 안 마트 2곳·소아과 없음" in text
+    for item in data["results"]:
+        item["life"]["mart"].update(count_near=None, count_near_min=15)
+    assert "마트 15곳 이상" in render_summary(data)
+
+
+def test_default_amenity_piece_goes_first_at_level_2_and_said_ones_stay_to_level_4():
+    default = with_shops(result(many=2), household="1인")
+    assert "500m 안 편의점 6곳·빨래방 2곳" in body_of(default, 1) and "500m 안 편의점" not in body_of(default, 2)
+    newlywed = with_shops(result(many=2), household="신혼")
+    assert "소아과" not in body_of(newlywed, 0)   # 아이 시설 기본 조각은 가족만
+    said = with_shops(result(many=2), amenities=["편의점", "빨래방"])
+    assert "500m 안 편의점 6곳·빨래방 2곳" in body_of(said, 4)
+    assert "500m 안 편의점" not in body_of(said, 5) and "말씀하신" not in body_of(said, 3)
+    assert "말씀하신" in body_of(said, 2)
+
+
+def test_zero_convenience_is_not_told_twice_in_one_line():
+    data = with_shops(result(), amenities=["편의점"], convenience=0)
+    line = next(line for line in render_summary(data).splitlines() if line.startswith("- **관악구 봉천동**"))
+    assert line.count("편의점") == 1 and "편의점 없음" in line
+
+
+def test_amenity_texts_have_no_school_grading_words():
+    data = with_shops(result(family=True), household="가족", amenities=["빨래방", "약국"], status="unverified")
+    text = render_summary(data) + render_summary(with_shops(result(), amenities=["빨래방"], coin=0))
+    for word in ("명문", "우수", "등급", "점수", "좋은 학군", "순위에 들었"):
+        assert word not in text
+    from homefit.brief import ACADEMY_RANK_NOTE, ACADEMY_RANK_SHORT_REL
+    for note in (ACADEMY_RANK_NOTE, ACADEMY_RANK_SHORT_REL):
+        for word in ("명문", "우수", "등급", "점수", "좋은 학군"):
+            assert word not in note
+
+
+def test_resume_line_and_given_carry_the_amenities():
+    cond = HomeConditions(workplaces=[{"query": "판교역"}], amenities=["편의점", "빨래방"])
+    given = build_given(cond)
+    assert given["amenities"] is True and build_given(HomeConditions(workplaces=[{"query": "판교역"}]))["amenities"] is False
+    data = result()
+    data["conditions"]["amenities"] = ["편의점", "빨래방"]
+    assert "편의점·빨래방 가까이" in resume_line(data["conditions"], {**data["given"], "amenities": True})
+    assert "가까이" not in resume_line(data["conditions"], data["given"])
+
+
+def test_summary_with_amenities_fits_limit_in_worst_case_and_shrinks_monotonically():
+    from homefit.brief import ACADEMY_RANK_NOTE
+    for family in (True, False):
+        data = with_academy(result(many=8, family=family, wolse=True), counts=(1234, 476, 120, 89))
+        with_shops(data, household="가족" if family else "1인", amenities=["편의점", "빨래방", "마트"])
+        data["assumptions"] = [ACADEMY_RANK_NOTE]
+        data["academy_rank"] = {"relative_min": 34}
+        for item in data["results"]:
+            item["life"]["school"] = {"plan": {"elem_line": True}, "status": "ok", "elementary": {
+                "status": "zone", "schools": [{"name": "서울아름초등학교", "facts": {"per_class": 21.5}}],
+                "joint": False, "varies": ["서울하늘초"]}}
+        text = render_summary(data)
+        assert visible_length(text) <= 2000 and len(text) <= 3200, (family, visible_length(text), len(text))
+        assert text.rstrip().splitlines()[-1].startswith("다시 찾기: `")
+        sizes = [len("\n".join([*summary_parts(data, level)[0], *summary_parts(data, level)[1]])) for level in range(6)]
+        assert sizes == sorted(sizes, reverse=True) and sizes[0] > sizes[-1]
+
+
+def zone_school(joint=False, status="zone"):
+    return {"plan": {"elem_line": True}, "status": "ok", "elementary": {
+        "status": status, "schools": [{"name": "서울아름초등학교", "facts": {"per_class": 21.5}}] if status == "zone" else [],
+        "joint": joint, "varies": ["서울하늘초"] if status == "zone" else []}}
+
+
+def test_family_school_piece_stays_to_level_4_compact_and_goes_at_level_5():
+    data = result(family=True, many=2)
+    for item in data["results"]:
+        item["life"]["school"] = zone_school()
+    assert "통학구역 서울아름초(학급당 21.5명), 단지에 따라" in body_of(data, 0)
+    for level in (3, 4):
+        body = body_of(data, level)
+        assert "통학구역 서울아름초" in body and "학급당" not in body and "단지에 따라" not in body
+        assert "학교는 통학구역 자료 기준이에요. 계약 전에 집 주소로 확인하세요." in body and "학교알리미" not in body
+    assert "통학구역" not in body_of(data, 5)
+
+
+def test_family_school_without_a_zone_says_unconfirmed_but_others_stay_silent():
+    data = result(family=True)
+    for item in data["results"]:
+        item["life"]["school"] = zone_school(status="nearby")
+    assert "통학구역 확인 못 함" in render_summary(data)
+    solo = result()
+    for item in solo["results"]:
+        item["life"]["school"] = zone_school(status="nearby")
+    assert "통학구역" not in render_summary(solo)
+
+
+# ---------------------------------------------------------------------------
+# v0.9.0 확장: 말한 시설(life.named) 표시
+# ---------------------------------------------------------------------------
+def with_named(data, amenities, values):
+    """values: {이름: (개수, 이상 여부) 또는 None(확인 못 함)}을 life.named로 넣는다."""
+    from homefit.amenities import AMENITY_SPECS
+    data["conditions"]["amenities"] = amenities
+    data["given"]["amenities"] = True
+    for item in data["results"]:
+        item["life"]["named"] = {
+            name: ({"status": "unverified", "radius_m": AMENITY_SPECS[name].radius_m} if value is None else
+                   {"status": "verified", "count": value[0], "at_least": value[1], "radius_m": AMENITY_SPECS[name].radius_m,
+                    "basis": "shop" if AMENITY_SPECS[name].source == "shop" else "map", "reused": None})
+            for name, value in values.items()}
+    return data
+
+
+def line_of(text, name="관악구 봉천동"):
+    return next(line for line in text.splitlines() if line.startswith(f"- **{name}**"))
+
+
+def test_named_amenities_show_with_counts_and_the_mixed_basis_note():
+    data = with_named(result(), ["카페", "병원", "미용실"], {"카페": (213, False), "병원": (40, False), "미용실": (7, False)})
+    text = render_summary(data)
+    assert "500m 안 카페 213곳·미용실 7곳 · 1km 안 병원 40곳" in line_of(text)
+    assert ("말씀하신 카페·병원·미용실은 대표 단지 500m·1km 안 개수예요. 카페·병원은 지도 등록, 미용실은 업종 등록 기준이라 "
+            "영업 여부는 확인하지 않았어요.") in text
+    assert "병원 수에는 의원·치과·한의원·동물병원이 함께 들어 있어요." in text
+    assert "은행 수에는" not in text and text.count("말씀하신") == 1
+
+
+def test_bank_note_and_clinic_note_go_away_at_level_2():
+    data = with_named(result(), ["은행", "병원"], {"은행": (159, False), "병원": (300, False)})
+    assert "은행 수에는 현금인출기가 함께 들어 있을 수 있어요." in body_of(data, 0)
+    low = body_of(data, 2)
+    assert "말씀하신 은행·병원" in low and "현금인출기" not in low and "의원·치과" not in low
+
+
+def test_all_unknown_named_amenities_collapse_into_one_phrase():
+    data = with_named(result(), ["카페", "공원"], {"카페": None, "공원": None})
+    assert "카페·공원 확인 못 함" in line_of(render_summary(data))
+    some = with_named(result(), ["카페", "공원"], {"카페": (5, False), "공원": None})
+    assert "500m 안 카페 5곳" in line_of(render_summary(some)) and "공원 확인 못 함" in line_of(render_summary(some))
+
+
+def test_capped_named_counts_say_at_least():
+    data = with_named(result(), ["음식점", "공원"], {"음식점": (45, True), "공원": (15, True)})
+    line = line_of(render_summary(data))
+    assert "음식점 45곳 이상" in line and "공원 15곳 이상" in line
+
+
+def test_exactly_zero_named_amenity_is_told_once_in_the_line_and_once_in_the_detail_points():
+    data = with_named(result(), ["공원", "카페"], {"공원": (0, False), "카페": (4, False)})
+    line = line_of(render_summary(data))
+    assert "공원 없음" in line and line.count("공원") == 1
+    detail = render_detail(data, data["results"][0])
+    assert detail.count("1km 안에 공원이 없어요. 가까운 곳을 지도에서 확인하세요.") == 1
+    # 이상(at least)이거나 확인 못 함이면 없다고 말하지 않는다
+    unsure = with_named(result(), ["공원"], {"공원": (0, True)})
+    assert "공원이 없어요" not in render_detail(unsure, unsure["results"][0])
+
+
+def test_existing_zero_cautions_are_not_repeated_by_the_generalised_point():
+    data = with_named(result(), ["마트", "소아과"], {"마트": (0, False), "소아과": (0, False)})
+    for item in data["results"]:
+        item["life"]["mart"] = {"status": "verified", "count_far": 0, "far_m": 2000, "count_near": 0, "count_near_min": 0}
+    points = check_points(data["results"][0], data["conditions"])
+    assert sum("마트" in text and "없어요" in text for text in points) == 1
+
+
+def test_old_results_without_named_still_render():
+    data = with_shops(result(), amenities=["빨래방"])
+    assert all("named" not in item["life"] for item in data["results"])
+    assert "500m 안 빨래방 2곳" in render_summary(data)
+
+
+def test_detail_life_line_adds_only_named_amenities_it_does_not_already_show():
+    data = with_named(result(), ["카페", "공원", "편의점"], {"카페": (31, False), "공원": (2, False), "편의점": (6, False)})
+    item = data["results"][0]
+    item["life"]["convenience_500m"] = {"status": "verified", "count": 6, "radius_m": 500}
+    item["life"]["named"]["편의점"]["reused"] = "convenience_500m"
+    text = render_detail(data, item)
+    assert "500m 안 카페 31곳 · 1km 안 공원 2곳" in text
+    assert text.count("편의점 500m 6곳") == 1 and "500m 안 편의점" not in text
+    gone = with_named(result(), ["공원"], {"공원": None})
+    assert "공원 확인 못 함" in render_detail(gone, gone["results"][0])
+
+
+def test_named_amenity_texts_have_no_school_grading_words():
+    data = with_named(result(family=True), ["카페", "병원", "은행", "미용실"],
+                      {"카페": (1, False), "병원": (0, False), "은행": None, "미용실": (3, True)})
+    text = render_summary(data) + render_detail(data, data["results"][0])
+    for word in ("명문", "우수", "등급", "점수", "좋은 학군"):
+        assert word not in text
+
+
+def test_summary_limits_hold_for_the_longest_named_amenities_and_shrink_monotonically():
+    from homefit.brief import ACADEMY_RANK_NOTE
+    sets = (["동물병원", "문화시설", "반찬가게"], ["병원", "은행", "미용실"], ["주민센터", "음식점", "도서관"])
+    for family in (True, False):
+        for amenities in sets:
+            data = with_academy(result(many=8, family=family, wolse=True), counts=(1234, 476, 120, 89))
+            with_named(data, amenities, {name: (1234, True) for name in amenities})
+            data["conditions"]["household"] = "가족" if family else "1인"
+            data["assumptions"] = [ACADEMY_RANK_NOTE]
+            data["academy_rank"] = {"relative_min": 34}
+            for item in data["results"]:
+                item["life"]["school"] = {"plan": {"elem_line": True}, "status": "ok", "elementary": {
+                    "status": "zone", "schools": [{"name": "서울아름초등학교", "facts": {"per_class": 21.5}}],
+                    "joint": False, "varies": ["서울하늘초"]}}
+            text = render_summary(data)
+            assert visible_length(text) <= 2000 and len(text) <= 3200, (family, amenities, visible_length(text), len(text))
+            assert text.rstrip().splitlines()[-1].startswith("다시 찾기: `")
+            sizes = [len("\n".join([*summary_parts(data, level)[0], *summary_parts(data, level)[1]])) for level in range(6)]
+            assert sizes == sorted(sizes, reverse=True) and sizes[0] > sizes[-1]

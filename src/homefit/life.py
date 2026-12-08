@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
+from . import amenities as amenity_data
 from . import schools as school_data
 from .kakao import MapError
 from .models import ResolvedLocation, haversine_m
@@ -69,6 +72,63 @@ async def academy_edu(public, longitude, latitude) -> dict:
            "radius_m": 1000, "retrieved_at": data["retrieved_at"], "source_url": ACADEMY_SOURCE, "basis": ACADEMY_BASIS}
     if data.get("stale"):
         out["stale"] = True
+    return out
+
+
+def point4(center):
+    """말한 시설 검색에 쓰는 좌표: 소수 4자리(약 10m). 같은 점은 카카오 캐시를 그대로 쓴다."""
+    return SimpleNamespace(longitude=round(float(center.longitude), 4), latitude=round(float(center.latitude), 4))
+
+
+async def named_amenities(center, names, result, maps) -> dict:
+    """말한 시설마다 가구와 무관하게 대표 단지 반경 안 개수를 낸다(표시 전용, 순서에는 쓰지 않는다).
+    이미 조회한 값이 있으면 옮기고(추가 호출 없음), 가게형은 이미 받은 상가 행에서 세며, 나머지는 카카오 1회씩이다.
+    이 함수 안의 MapError는 치명적이어도 삼켜 그 시설만 확인 못 함으로 두고, 치명적이면 남은 호출을 건너뛴다."""
+    out = {}
+    point = point4(center)
+    for name in names:
+        spec = amenity_data.AMENITY_SPECS[name]
+        base = {"radius_m": spec.radius_m}
+        if spec.source == "shop":
+            stores = result.get("stores_500m") or {}
+            found = amenity_data.from_life(result, name)
+            if stores.get("status") in ("verified", "partial") and isinstance(found, tuple):
+                out[name] = {**base, "status": stores["status"], "count": found[0], "at_least": found[1], "basis": "shop",
+                             "reused": None, "retrieved_at": stores.get("retrieved_at")}
+            else:
+                out[name] = {**base, "status": "unverified", "basis": "shop", "reused": None}
+            continue
+        reused = amenity_data.from_life(result, name)
+        if reused is not None:
+            key = spec.reuse_key
+            if isinstance(reused, tuple):
+                out[name] = {**base, "status": "verified", "count": reused[0], "at_least": reused[1], "basis": "map",
+                             "reused": key, "retrieved_at": (result.get(key) or {}).get("retrieved_at")}
+            else:
+                out[name] = {**base, "status": "unverified", "basis": "map", "reused": key}
+            continue
+        if getattr(maps, "named_off", False):
+            out[name] = {**base, "status": "unverified", "basis": "map", "reused": None}
+            continue
+        try:
+            if spec.source == "kw":
+                data = await maps.keyword_near(point, spec.query, spec.radius_m)
+                shown = [p for p in data["places"] if any(word in p.get("category_name", "") for word in spec.words)]
+                count, at_least = len(shown), data["count"] > len(data["places"])
+            else:
+                data = await (maps.category(point, spec.arg, spec.radius_m, query=spec.query) if spec.query
+                              else maps.category(point, spec.arg, spec.radius_m))
+                count = data["count"]
+                at_least = count >= amenity_data.CATEGORY_CAP and data.get("pageable_count") == count
+            out[name] = {**base, "status": "verified", "count": count, "at_least": at_least, "basis": "map",
+                         "reused": None, "retrieved_at": data.get("retrieved_at")}
+        except MapError as error:
+            if error.fatal:
+                try:
+                    maps.named_off = True   # 이 요청의 남은 말한 시설 호출은 건너뛴다(검색 자체는 이어 간다)
+                except AttributeError:
+                    pass
+            out[name] = {**base, "status": "unverified", "basis": "map", "reused": None}
     return out
 
 
@@ -166,6 +226,12 @@ async def collect_life(center, region, conditions, maps, public, schoolinfo=None
         kinds = {"반찬": ["반찬"], "정육": ["정육", "육류"], "세탁": ["세탁소"], "청과": ["과일", "채소", "청과"],
                  "빵": ["빵", "제과"], "헬스": ["헬스", "체력", "피트니스"],
                  "코인세탁": ["빨래방", "셀프세탁", "코인세탁"]}
+        excluded = {}
+        for said in getattr(conditions, "amenities", None) or []:
+            spec = amenity_data.AMENITY_SPECS[said]
+            if spec.source == "shop" and spec.arg not in kinds:   # 말한 가게 업종만 더 센다(상가 행은 이미 받았다)
+                kinds[spec.arg] = amenity_data.SHOP_WORDS[spec.arg]
+                excluded[spec.arg] = amenity_data.SHOP_EXCLUDE.get(spec.arg, [])
         counts = {name: 0 for name in kinds}
         seen = set()
         for row in data["items"]:
@@ -175,7 +241,7 @@ async def collect_life(center, region, conditions, maps, public, schoolinfo=None
             seen.add(identity)
             business = str(row.get("indsSclsNm", "")).replace(" ", "")
             for name, words in kinds.items():
-                if any(word in business for word in words):
+                if any(word in business for word in words) and not any(w in business for w in excluded.get(name, ())):
                     counts[name] += 1
         result["stores_500m"] = {"status": "verified" if data["complete"] else "partial", "counts": counts,
             "show": shown_shops(conditions),
@@ -183,4 +249,7 @@ async def collect_life(center, region, conditions, maps, public, schoolinfo=None
             "basis": "상권업종 소분류 명칭 포함 기준·업종 등록 기준·실제 영업 여부 미검증"}
     except MapError as error:
         result["stores_500m"] = {"status": "unverified", "error": error.as_dict(), "show": shown_shops(conditions)}
+    said = getattr(conditions, "amenities", None)
+    if said:
+        result["named"] = await named_amenities(center, said, result, maps)
     return result

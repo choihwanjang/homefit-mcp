@@ -320,8 +320,9 @@ def basis_line(results: list[dict]) -> str | None:
     return line
 
 
-def school_brief(school: dict) -> str | None:
-    """요약 동네 줄에 들어가는 학교 조각. 통학구역 학교 이름과 학급당 학생 수만 쓰고 순위·평가는 쓰지 않는다."""
+def school_brief(school: dict, compact: bool = False) -> str | None:
+    """요약 동네 줄에 들어가는 학교 조각. 통학구역 학교 이름과 학급당 학생 수만 쓰고 순위·평가는 쓰지 않는다.
+    compact면 학급당 학생 수와 '단지에 따라' 말을 뺀 이름만 쓴다(요약이 길어 줄일 때)."""
     plan = school.get("plan") or {}
     if plan.get("middle_line"):
         block = school.get("middle")
@@ -340,6 +341,8 @@ def school_brief(school: dict) -> str | None:
             return None   # 통학구역을 못 찾았으면 직선거리로 가까운 학교를 대신 말하지 않는다
         names = [short_school(s["name"]) for s in block["schools"]]
         text = f"통학구역 {'·'.join(names)} 공동" if block["joint"] else f"통학구역 {names[0]}"
+        if compact:
+            return text
         per_class = [f"{s['facts']['per_class']:.1f}" for s in block["schools"]
                      if (s.get("facts") or {}).get("per_class") is not None]
         if per_class:

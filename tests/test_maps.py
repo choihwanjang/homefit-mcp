@@ -146,3 +146,20 @@ async def test_address_search_without_exact_match_still_falls_back_to_place_sear
         with pytest.raises(MapError) as error:
             await maps.resolve(Location(name="경기도 광주시 탄벌동 300"))
     assert error.value.code == "LOCATION_NOT_FOUND"
+
+
+async def test_keyword_near_returns_category_names_and_category_keeps_pageable_count():
+    from homefit.local import KakaoLocal
+
+    def handler(request):
+        if request.url.path.endswith("keyword.json"):
+            assert request.url.params["query"] == "공원" and request.url.params["size"] == "15"
+            return httpx.Response(200, json={"meta": {"total_count": 40, "pageable_count": 40}, "documents": [
+                {"place_name": "한신어린이공원", "category_name": "여행 > 공원 > 도시근린공원", "x": "127.001", "y": "37.5"},
+                {"place_name": "공원부동산", "category_name": "서비스,산업 > 부동산", "x": "127.001", "y": "37.5"}]})
+        return httpx.Response(200, json={"meta": {"total_count": 815, "pageable_count": 45}, "documents": []})
+    async with KakaoLocal("secret", transport=httpx.MockTransport(handler)) as maps:
+        found = await maps.keyword_near(POINT, "공원", 1000)
+        assert found["count"] == 40 and found["places"][0]["category_name"].startswith("여행 > 공원")
+        category = await maps.category(POINT, "FD6", 500)
+        assert category["count"] == 815 and category["pageable_count"] == 45

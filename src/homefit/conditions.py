@@ -7,6 +7,9 @@ from typing import Any, Literal
 
 from pydantic import Field, PrivateAttr, ValidationError, computed_field, field_validator, model_validator
 
+from .amenities import ALIASES as AMENITY_ALIASES
+from .amenities import AMENITIES, MAX_AMENITIES
+from .amenities import REDIRECTS as AMENITY_REDIRECTS
 from .models import StrictModel
 from .units import span
 
@@ -391,11 +394,43 @@ def clean_conditions(data: dict, notes: list[str]) -> dict:
         data["school_focus"] = read_flag(data["school_focus"])   # 읽을 수 없으면 말하지 않은 것으로 본다(순서를 바꾸지 않고 학원 수 구간을 쓰지 않는 쪽이 안전하다)
     if "deposit_strict" in data:
         data["deposit_strict"] = read_flag(data["deposit_strict"])   # 읽을 수 없으면 말하지 않은 것으로 본다(환산해서 본다)
+    if "amenities" in data:
+        data["amenities"] = amenity_aliases(data["amenities"], notes)
     if isinstance(data.get("preferences"), str):
         data["preferences"] = [data["preferences"]]
     if isinstance(data.get("preferences"), list) and all(isinstance(p, str) for p in data["preferences"]):
         data["preferences"] = list(dict.fromkeys(data["preferences"])) or None
     return data
+
+
+def amenity_aliases(given, notes: list[str]) -> list[str] | None:
+    """가까이 있기를 바란 시설. 문자열은 목록으로, 별칭은 확인하는 이름으로 바꾼다.
+    확인하는 시설이 아닌 값은 빼고 알린다. 3곳을 넘으면 앞의 3개만 쓴다."""
+    if is_blank(given):
+        return None
+    if isinstance(given, str):
+        given = [part for part in re.split(r"[,/·、]", given)]
+    if not isinstance(given, (list, tuple)):
+        return None
+    out: list[str] = []
+    for value in given:
+        if is_blank(value):
+            continue
+        name = str(value).strip()
+        key = name.replace(" ", "")
+        name = AMENITY_ALIASES.get(key, key if key in AMENITIES else name)
+        if name in AMENITIES:
+            if name not in out:
+                out.append(name)
+        elif key in AMENITY_REDIRECTS:
+            if AMENITY_REDIRECTS[key] not in notes:
+                notes.append(AMENITY_REDIRECTS[key])   # 다른 항목에서 따로 다루는 말: 반영하지 않고 이유만 알린다
+        else:
+            notes.append(f"'{name}'{josa(name, '은', '는')} 확인하는 시설이 아니라 반영하지 못했어요.")
+    if len(out) > MAX_AMENITIES:
+        notes.append(f"가까이 원한 시설은 {MAX_AMENITIES}개까지만 반영했어요.")
+        out = out[:MAX_AMENITIES]
+    return out or None
 
 
 def read_flag(given) -> bool | None:
@@ -523,6 +558,10 @@ class HomeConditions(StrictModel):
     preferences: list[Literal["school_distance", "safety", "school_quality"]] | None = Field(
         default=None, max_length=3,
         description="추가 요구 중 현재 직접 평가하지 않는 항목. school_distance=학교 거리·통학로, safety=밤길 안전·치안, school_quality=학군·학교 수준. 학원 수와 구분해 미확인 안내를 표시")
+    amenities: list[Literal[*AMENITIES]] | None = Field(
+        default=None, max_length=MAX_AMENITIES,
+        description="가까이 있기를 바란다고 말한 생활 시설(선택, 최대 3개). 보여 주는 동네마다 대표 단지 반경 안 개수를 표시하며 "
+                    "순서에는 쓰지 않음. 지하철역·학교·학원은 다른 항목에서 다룸")
     deposit_strict: bool | None = Field(default=None,
         description="월세 보증금 상한을 엄격히 볼지 여부(선택). true면 보증금이 상한 이하인 계약만 예산 안으로 셈. "
                     "비어 있으면 상한을 넘는 만큼을 연 5%로 월세에 더해 비교하고 상한의 2배까지 봄")
@@ -731,7 +770,7 @@ FIELD_NAMES = {"workplaces": "자주 가는 곳", "query": "장소 이름", "lab
                "house_types": "주택 유형", "priority": "통근 기준", "family": "아이 정보", "stage": "아이 시기",
                "kids": "자녀", "household": "가구", "arrival_date": "기준 날짜", "leave_time": "끝나는 시각", "region_queries": "찾을 지역",
                "top_k": "보여 줄 동네 수", "school_focus": "학원 접근성이 중요한지",
-               "ranking_goal": "추천 우선순위", "preferences": "추가 요구",
+               "ranking_goal": "추천 우선순위", "preferences": "추가 요구", "amenities": "가까이 원한 시설",
                "deposit_strict": "보증금 상한 엄격히"}
 
 

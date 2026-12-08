@@ -40,7 +40,7 @@ from .tradeoffs import commute_ok, compute_tradeoffs, empty_hint
 from .units import half_up, move_word, span
 
 log = logging.getLogger("homefit")
-RULES_VERSION = 9   # 판정·순위 규칙의 판 번호. 결과 캐시 키에 들어가 규칙이 바뀌면 옛 결과가 나가지 않는다.
+RULES_VERSION = 11  # 판정·순위 규칙의 판 번호. 결과 캐시 키에 들어가 규칙이 바뀌면 옛 결과가 나가지 않는다.
 PUBLIC_PARALLEL = 6    # 실거래 조회를 한 번에 몇 개씩 부를지. 캐시가 빈 첫 실행 시간을 줄인다.
 GEOCODE_PARALLEL = 8   # 단지 주소 → 좌표
 LIFE_PARALLEL = 5      # 최종 동네의 생활 시설
@@ -67,6 +67,25 @@ class StageTimer:
 
     def done(self) -> dict[str, int]:
         return {**self.ms, "total": round((time.perf_counter() - self.begin) * 1000)}
+
+
+ACADEMY_REL_MIN = 20   # 90곳 미만 동네끼리 상대 구간을 나누는 하한: 그중 가장 많은 곳이 이 수 이상일 때만 나눈다
+ACADEMY_UNCOUNTED = len(ACADEMY_BANDS) + 2   # 학원 수를 세지 않은 동네는 센 동네(구간 0~3) 모두의 뒤
+
+
+def academy_bands_for(counts: dict[str, int]) -> tuple[dict[str, int], int | None]:
+    """동네별 학원 수 → (구간, 상대 기준 수). 절대 구간(200곳 이상 0, 90곳 이상 1)이 항상 먼저다.
+    90곳 미만인 동네끼리는 그중 가장 많은 곳 m이 ACADEMY_REL_MIN 이상이고 둘 이상일 때만, m의 절반(올림) 이상을 2, 미만을 3으로 나눈다.
+    나누지 않으면 모두 2이고 기준 수는 None이다."""
+    bands = {key: academy_band(count) for key, count in counts.items()}
+    low = {key: count for key, count in counts.items() if bands[key] == len(ACADEMY_BANDS)}
+    top = max(low.values(), default=0)
+    if top < ACADEMY_REL_MIN or len(low) < 2:
+        return bands, None
+    cut = -(-top // 2)
+    for key, count in low.items():
+        bands[key] = len(ACADEMY_BANDS) if count >= cut else len(ACADEMY_BANDS) + 1
+    return bands, cut
 
 
 def academy_band(count: int) -> int:
@@ -397,12 +416,13 @@ class Searcher:
         self.routed_dongs = 0
         self.academy: dict[str, dict] = {}       # 동네 key → 학원 수 조회 결과(학군 중시일 때만)
         self.academy_bands: dict[str, int] = {}  # 모든 맞는 동네의 수를 얻었을 때만 채운다
+        self.academy_cut: int | None = None      # 90곳 미만 동네를 둘로 나눈 기준 수(나누지 않았으면 None)
 
     def academy_band_of(self, item) -> int:
         """구간을 쓰지 않으면 0(순서 그대로). 쓰는데 세지 않은 동네(2단계 전 통근 순 뒤쪽)는 센 동네 모두의 뒤에 둔다."""
         if not self.academy_bands:
             return 0
-        return self.academy_bands.get(item["key"], len(ACADEMY_BANDS) + 1)
+        return self.academy_bands.get(item["key"], ACADEMY_UNCOUNTED)
 
     def st(self, dong) -> dict:
         return self.state.setdefault(dong["key"], {"points": {}, "measures": {}, "first": None, "failed": False})
@@ -800,9 +820,10 @@ async def search(conditions: HomeConditions, maps, routes, public, *, now=None, 
                 searcher.academy[item["key"]] = info
         infos = [searcher.academy.get(d["key"]) for d in fit_items]
         if fit_items and all(info and info["status"] == "verified" for info in infos):
-            searcher.academy_bands = {d["key"]: academy_band(info["count"]) for d, info in zip(fit_items, infos, strict=True)}
+            searcher.academy_bands, searcher.academy_cut = academy_bands_for(
+                {d["key"]: info["count"] for d, info in zip(fit_items, infos, strict=True)})
             return True
-        searcher.academy_bands = {}
+        searcher.academy_bands, searcher.academy_cut = {}, None
         return False
 
     # 학군 중시면 2단계에 들 동네를 고르기 전에 1단계 맞는 동네(통근 순 앞쪽 ACADEMY_PROV_MAX곳)의 학원 수로 순서를 정한다.
@@ -934,6 +955,7 @@ async def search(conditions: HomeConditions, maps, routes, public, *, now=None, 
         for key in [k for k in item if k.startswith("_")]:
             item.pop(key)
     result = {
+        "academy_rank": {"relative_min": searcher.academy_cut},
         "status": ("ok" if solid_fits and not unverified and not incomplete_sources
                    else "partial" if results else "no_candidates"),
         "assumptions": assumptions, "conditions": conditions.model_dump(mode="json"), "months": months,
