@@ -277,7 +277,7 @@ async def test_academy_bands_reorder_fits_inside_the_same_group_and_never_cross_
     assert [r["name"] for r in result["results"]] == ["종로구 A동", "종로구 B동", "종로구 C동"]
     assert [r["fits"] for r in result["results"]] == [True, True, False]
     assert ACADEMY_RANK_NOTE in result["assumptions"]
-    assert result["rules_version"] == 15
+    assert result["rules_version"] == 16
     life = result["results"][0]["life"]["academy_edu_1km"]
     assert life["count"] == 250 and life["radius_m"] == 1000 and life["status"] == "verified"
     assert "_academy" not in result["results"][0] and "_academy_band" not in result["results"][0]
@@ -415,7 +415,7 @@ async def test_relative_band_reorders_low_dongs_and_is_reported():
     assert ACADEMY_RANK_NOTE in result["assumptions"]
     assert result["academy_rank"]["relative_min"] == 34 and result["academy_rank"]["state"] == "ranked"
     assert ACADEMY_RANK_SHORT_REL.format(cut=34) in result["summary_markdown"]
-    assert "절반(34곳) 이상" in result["summary_markdown"]
+    assert "200곳 이상 → 90곳 이상 → 34곳 이상 → 그 밖" in result["summary_markdown"]
 
 
 async def test_academy_rank_has_no_relative_min_without_split_or_focus():
@@ -973,3 +973,172 @@ async def test_four_place_pipeline_stays_inside_the_260_element_budget():
     assert 0 < routes.elements <= 260 and result["stats"]["google_elements"] == routes.elements
     assert not any(item.get("error", {}).get("code") == "GOOGLE_ELEMENT_BUDGET" for item in result["unverified"])
     assert any("3명이 주 5회 가는 곳이라 주 15회만큼 비중을 뒀어요" in line for line in result["assumptions"])
+
+
+# ---- v0.12.0 얇은 근거: 예산 안 계약 8건 미만은 같은 묶음 안에서 뒤 ---------------------------------
+class CountPublic(ManyPublic):
+    """동네 X<번호>동마다 계약 수와 전세 보증금 기준값을 정해 준다(계약마다 보증금이 50만 원씩 다르다)."""
+
+    def __init__(self, counts, bases=None):
+        super().__init__(len(counts))
+        self.counts, self.bases = counts, bases or {}
+
+    async def rents(self, kind, code, month):
+        self.calls += 1
+        rows = []
+        if month == "202611":
+            for n, count in self.counts.items():
+                for k in range(count):
+                    rows.append({"aptNm": f"단지{n}-{k}", "deposit": str(self.bases.get(n, 30000) + k * 50),
+                                 "monthlyRent": "0", "excluUseAr": "59", "contractType": "신규",
+                                 "umdNm": f"X{n:02d}동", "jibun": str(k + 1), "buildYear": "2000"})
+        return {"items": rows, "complete": True, "retrieved_at": NOW.isoformat()}
+
+
+async def run_counts(counts, bases=None, geocode=80, routed=80, **extra):
+    cond = HomeConditions(workplaces=[{"label": "남편", "query": "판교역", "max_min": 45},
+                                      {"label": "아내", "query": "여의도역", "max_min": 45}],
+                          deposit_max_man=40000, region_queries=["서울 종로구"], **extra)
+    return await search(cond, ManyMaps(), ManyRoutes(), CountPublic(counts, bases), now=NOW,
+                        max_geocode_dongs=geocode, max_routed_dongs=routed)
+
+
+def test_evidence_band_edges_and_the_sort_key_put_it_after_tier_and_before_everything_else():
+    from homefit.home_search import Searcher, evidence_band
+    from homefit.market import EVIDENCE_WIDE
+    assert EVIDENCE_WIDE == 8
+    assert evidence_band({"evidence_n": 8}) == 0 and evidence_band({"evidence_n": 7}) == 1
+    assert evidence_band({"evidence_n": 2, "evidence": "충분(6개월)"}) == 1          # 6개월 보강은 늘 1
+    s = Searcher(_cond([("가", 5, True), ("나", 5, True)]), [], [], None, None, None, [], NOW)
+    near_thin = _dong("a", {"가": 10, "나": 10}, evidence_n=5)
+    far_wide = _dong("b", {"가": 40, "나": 40}, evidence_n=12)
+    miss = _dong("c", {"가": 5, "나": 5}, evidence_n=1, fits=False, miss_score=3.0)
+    items = [near_thin, miss, far_wide]
+    s.c.deal = "전세"
+    s.sort_items(items)
+    assert [d["key"] for d in items] == ["b", "a", "c"]       # 맞는 동네는 계약 많은 쪽 먼저, 안 맞는 동네는 맨 뒤
+
+
+async def test_four_contract_dong_with_short_commute_goes_after_twenty_contract_dongs():
+    result = await run_counts({1: 4, 2: 4, 3: 20, 4: 4, 5: 20, 6: 20}, top_k=5)
+    assert order_of(result) == [3, 5, 6, 1, 2]
+    assert result["rules_version"] == 16 and not result["omitted"]
+    assert "- 순서: 예산 안 계약이 8건 미만인 동네는 뒤에 뒀어요." in result["summary_markdown"]
+
+
+async def test_cost_goal_also_puts_thin_dongs_after_wide_ones():
+    counts = {1: 4, 2: 4, 3: 20, 4: 20, 5: 4}
+    bases = {1: 30000, 2: 31000, 3: 36000, 4: 35000, 5: 30500}      # 싼 동네일수록 번호가 작은 쪽에 몰려 있다
+    result = await run_counts(counts, bases, top_k=5, ranking_goal="cost")
+    assert order_of(result) == [4, 3, 1, 5, 2]                          # 계약 많은 둘은 값 순, 그 뒤 얇은 셋도 값 순
+    text = result["summary_markdown"]
+    assert "예산 안 계약이 8건 미만인 동네는 그 뒤예요." in text and "- 순서:" not in text
+
+
+async def test_when_every_dong_has_fewer_than_eight_contracts_the_v0110_order_holds():
+    counts = {1: 4, 2: 7, 3: 5, 4: 6, 5: 3}
+    assert order_of(await run_counts(counts, top_k=5)) == [1, 2, 3, 4, 5]                   # 통근 순
+    bases = {n: 36000 - n * 500 for n in counts}
+    assert order_of(await run_counts(counts, bases, top_k=5, ranking_goal="cost")) == [5, 4, 3, 2, 1]   # 값 순
+    assert "- 순서:" not in (await run_counts(counts, top_k=5))["summary_markdown"]
+
+
+async def test_cost_goal_keeps_route_slots_for_the_biggest_markets_the_cheap_ones_would_crowd_out():
+    counts = {n: 4 for n in range(1, 11)} | {n: 20 for n in range(11, 21)} | {21: 40, 22: 40}
+    bases = {n: 30000 + n * 10 for n in range(1, 11)} | {n: 37000 + n * 10 for n in range(11, 23)}
+    result = await run_counts(counts, bases, geocode=12, routed=8, top_k=8, ranking_goal="cost")
+    shown = order_of(result)
+    assert {21, 22} <= set(shown) and shown[:4] == [11, 12, 13, 14]     # 값이 가장 높아도 계약이 가장 많은 둘이 경로를 받는다
+    assert result["stats"]["dongs_located"] == 12 and result["stats"]["routed"] <= 8
+
+
+async def test_omitted_dongs_are_named_with_their_contract_counts_and_the_reason():
+    counts = {1: 4, 2: 20, 3: 20, 4: 20, 5: 9, 6: 20}
+    result = await run_counts(counts, top_k=2)
+    assert order_of(result) == [2, 3]
+    assert [(o["dong"], o["evidence_n"], o["why"]) for o in result["omitted"]] == [
+        ("X04동", 20, "commute"), ("X06동", 20, "commute")]                 # 많은 순, 같으면 이름 순. 최대 둘
+    line = "X04동·X06동도 조건에 맞고 계약이 많지만(예산 안 20건·20건) 통근이 15분·17분으로 더 길어 이번 2곳에는 들지 않았어요."
+    assert line in result["summary_markdown"] and line in result["report_markdown"]
+    assert all("omitted" not in item for item in result["results"])
+
+
+async def test_omitted_line_for_cost_goal_and_academy_goal_and_none_when_all_shown():
+    counts = {1: 20, 2: 20, 3: 20}
+    bases = {1: 30000, 2: 33000, 3: 36000}
+    cost = await run_counts(counts, bases, top_k=1, ranking_goal="cost")
+    assert [(o["dong"], o["why"]) for o in cost["omitted"]] == [("X02동", "cost"), ("X03동", "cost")]
+    assert "예산 안 전세 계약의 가운데 값이 " in cost["summary_markdown"] and "으로 더 높아 이번 1곳에는" in cost["summary_markdown"]
+    academy = await run_counts(counts, top_k=1, ranking_goal="academy")
+    assert {o["why"] for o in academy["omitted"]} == {"order"}
+    assert "순서에서 뒤라 이번 1곳에는 들지 않았어요." in academy["summary_markdown"]
+    assert not (await run_counts(counts, top_k=3))["omitted"]
+
+
+def test_omitted_line_text_for_monthly_rent_and_a_single_dong_and_the_absent_rank_line():
+    from test_brief import result as brief_result
+
+    from homefit.brief import omitted_line, summary_parts
+    data = brief_result(wolse=True)
+    cost = [{"dong": "봉천동", "name": "관악구 봉천동", "evidence_n": 120, "why": "cost", "value": 52.4, "budget_given": True},
+            {"dong": "신림동", "name": "관악구 신림동", "evidence_n": 95, "why": "cost", "value": 55.0, "budget_given": True}]
+    data["omitted"] = cost
+    assert omitted_line(data) == ("관악구 봉천동·신림동도 조건에 맞고 계약이 많지만(예산 안 120건·95건) 예시 계약의 월 부담이 "
+                                  "월 52만∼55만으로 더 높아 이번 2곳에는 들지 않았어요.")
+    data["omitted"] = [{**cost[0], "why": "order", "budget_given": False}]
+    assert omitted_line(data) == "관악구 봉천동도 조건에 맞고 계약이 많지만(120건) 순서에서 뒤라 이번 2곳에는 들지 않았어요."
+    data["omitted"] = cost
+    data["absent"] = [{"kind": "rank", "region": "관악구", "place": "서울대", "name": "봉천동", "over_pct": 0}]
+    body = "\n".join(summary_parts(data, 0)[0])
+    assert "순위에서 밀렸어요" not in body and "관악구 봉천동·신림동도 조건에 맞고" in body       # 같은 동네를 두 번 말하지 않는다
+    assert "봉천동·신림동도" not in "\n".join(summary_parts(data, 2)[0])                      # 길이가 넘치면 먼저 빠진다
+
+    # 시·구가 다르면 각각 적는다(수원·성남 정자동처럼 같은 이름이 있다). 학원 우선이면 학원 수가 이유다.
+    data["absent"] = []
+    data["omitted"] = [{"dong": "정자동", "name": "수원시 장안구 정자동", "evidence_n": 65, "why": "academy", "value": 60,
+                        "budget_given": True},
+                       {"dong": "신갈동", "name": "용인시 기흥구 신갈동", "evidence_n": 24, "why": "academy", "value": 86,
+                        "budget_given": True}]
+    assert omitted_line(data) == ("수원시 장안구 정자동·용인시 기흥구 신갈동도 조건에 맞고 계약이 많지만(예산 안 65건·24건) "
+                                  "반경 1km 학원이 60곳·86곳으로 표의 동네보다 적어 이번 2곳에는 들지 않았어요.")
+
+def test_pricier_dongs_pick_busy_slightly_over_budget_dongs_in_regions_that_fit():
+    from types import SimpleNamespace
+
+    from homefit.home_search import pricier_dongs
+
+    def dong(key, region, ok, over, deals, median):
+        return {"key": key, "name": f"성남시 분당구 {key}", "dong": key, "region_code": region, "budget_match": ok,
+                "budget_over_pct": over, "_deals": [{}] * deals, "price": {"median_man": median}}
+    dongs = [dong("정자동", "A", True, 0, 17, 49000), dong("서현동", "A", False, 1.0, 10, 52750),
+             dong("야탑동", "A", False, 13.0, 14, 58000), dong("이매동", "A", False, 14.0, 11, 62000),
+             dong("삼평동", "A", False, 40.0, 30, 75000),     # 훨씬 비싸면 말하지 않는다
+             dong("수내동", "A", False, 10.0, 5, 56000),      # 계약이 적으면 말하지 않는다
+             dong("먼동", "B", False, 1.0, 50, 51000)]        # 맞는 동네가 없는 시군구는 통근 범위를 모른다
+    results = [{"key": "정자동"}]
+    measured = [{"region_code": "A", "fits": True}, {"region_code": "B", "fits": False}]
+    cond = SimpleNamespace(budget_given=True)
+    picked = pricier_dongs(dongs, results, measured, cond)
+    assert [p["dong"] for p in picked] == ["서현동", "야탑동"]          # 예산에 가까운 순, 최대 2곳
+    assert not pricier_dongs(dongs, results, measured, SimpleNamespace(budget_given=False))
+    assert not pricier_dongs(dongs, [], measured, cond)
+
+
+def test_pricier_line_text_and_it_is_the_first_to_go_when_the_summary_is_long():
+    from test_brief import result as brief_result
+
+    from homefit.brief import pricier_line, render_summary
+    data = brief_result()
+    data["pricier"] = [{"key": "a", "name": "성남시 분당구 서현동", "dong": "서현동", "deals": 10, "median_man": 52750},
+                       {"key": "b", "name": "성남시 분당구 야탑동", "dong": "야탑동", "deals": 14, "median_man": 58000}]
+    line = pricier_line(data)
+    assert line.startswith("성남시 분당구 서현동·야탑동은 같은 크기 계약 가운데 예산 안이 드물어(")
+    assert line.endswith(") 이번 비교에서 뺐어요. 통근은 재지 않았어요.")
+    assert line in render_summary(data)
+    import os
+    os.environ["HOMEFIT_SUMMARY_LIMIT"] = str(len(render_summary({**data, "pricier": []})))
+    try:
+        assert line not in render_summary(data)                 # 넘치면 이 줄만 빠지고 나머지는 그대로
+        assert render_summary(data) == render_summary({**data, "pricier": []})
+    finally:
+        del os.environ["HOMEFIT_SUMMARY_LIMIT"]

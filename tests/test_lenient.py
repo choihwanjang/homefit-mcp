@@ -133,7 +133,7 @@ def test_house_types_days_and_minutes_are_read_leniently():
         ("직장", 3, 50), ("학교", None, None), ("기타", None, 180)]
     assert any("최대 통근 400분은 180분으로" in note for note in c.normalized(NOW)[1])
     assert parse_minutes("1시간 30분") == 90 and parse_minutes("없음") is None
-    assert cond(area_m2="24평").area_m2 == [74.0, 84.0] and cond(area_m2=[70, 50]).area_m2 == [50.0, 70.0]
+    assert cond(area_m2="전용 24평").area_m2 == [74.0, 84.0] and cond(area_m2=[70, 50]).area_m2 == [50.0, 70.0]
     assert cond(top_k=99).top_k == 8 and cond(family={"stage": "초등학생"}).family.stage == "초등"
 
 
@@ -179,3 +179,25 @@ def test_occupants_are_read_leniently(given, expected):
 ])
 def test_rooms_are_read_leniently(given, expected):
     assert cond(rooms=given).rooms == expected
+
+
+# ---- v0.12.0 평으로 말한 크기를 너그럽게 읽기 ---------------------------------------------------
+@pytest.mark.parametrize("given,pyeong", [("24평", [24.0]), ("24평형", [24.0]), ("20~25평", [20.0, 25.0]),
+                                          (["24평"], [24.0]), ("25평 ~ 20평", [20.0, 25.0])])
+def test_pyeong_written_in_area_m2_moves_to_area_pyeong(given, pyeong):
+    c = cond(area_m2=given)
+    assert c.area_pyeong == pyeong and c.area_m2 is None
+
+
+def test_exclusive_pyeong_and_plain_square_meters_are_unchanged():
+    assert cond(area_m2="전용 24평").area_m2 == [74.0, 84.0] and cond(area_m2="전용 24평").area_pyeong is None
+    assert cond(area_m2="전용 59").area_m2 == [54.0, 64.0]
+    assert cond(area_m2="59㎡").area_m2 == [54.0, 64.0] and cond(area_m2="59㎡").area_pyeong is None
+
+
+def test_pyeong_echo_is_recorded_beside_the_square_meters_and_ranges_are_not():
+    assert cond(area_m2=[79]).area_pyeong == [24.0] and cond(area_m2=[79, 79]).area_pyeong == [24.0]
+    assert cond(area_m2=[74, 84]).area_pyeong is None and cond(area_m2=[59]).area_pyeong is None
+    assert cond(area_m2=[79], area_pyeong=[30]).area_pyeong == [30.0]       # 평을 따로 말했으면 그대로 둔다
+    assert cond(area_pyeong="24평").area_pyeong == [24.0] and cond(area_pyeong=24).area_pyeong == [24.0]
+    assert cond(area_pyeong="").area_pyeong is None

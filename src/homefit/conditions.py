@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 import re
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import Field, PrivateAttr, ValidationError, computed_field, field_validator, model_validator
 
@@ -506,6 +506,8 @@ def clean_conditions(data: dict, notes: list[str]) -> dict:
             notes.append(f"{name} {amount:,}은 원 단위로 보고 {amount // 10000:,}만원으로 읽었어요.")
             amount //= 10000
         data[key] = amount
+    if "area_m2" in data or "area_pyeong" in data:
+        data = read_area(dict(data), notes)
     if "occupants" in data:
         data["occupants"] = occupants_alias(data["occupants"])
     if "rooms" in data:
@@ -608,12 +610,86 @@ def read_flag(given) -> bool | None:
 
 
 def pyeong_to_m2(pyeong) -> float:
-    """평 × 3.3을 반올림(.5는 올림). 5평 = 17㎡, 24평 = 79㎡."""
+    """평 × 3.3을 반올림(.5는 올림). 5평 = 17㎡, 24평 = 79㎡. 전용면적을 평으로 말한 경우와 15평 이하에 쓴다."""
     return float(math.floor(float(pyeong) * 3.3 + 0.5))
 
 
+PYEONG_FORM_MIN = 16   # 아파트를 찾을 때 이 평 수 이상은 평형(공급면적)으로 읽는다
+# 과도기: 에이전트가 평에 3.3을 곱해 area_m2로 보낸 값(24평 → 79)을 평으로 되돌려 읽는다
+PYEONG_ECHO = {66: 20, 69: 21, 76: 23, 79: 24, 83: 25, 86: 26, 89: 27, 92: 28, 96: 29, 106: 32, 109: 33, 112: 34}
+
+
+def pyeong_type_m2(pyeong) -> float:
+    """아파트 평형(공급면적)의 보통 전용면적. 24평형 = 59㎡, 33평형 = 84㎡. 그 밖은 공급면적의 76%쯤으로 본다."""
+    p = float(pyeong)
+    if 23 <= round(p) <= 26:
+        return 59.0
+    if 31 <= round(p) <= 35:
+        return 84.0
+    return float(math.floor(p * 3.3 * 0.76 + 0.5))
+
+
+def pyeong_numbers(value):
+    """'24평'·'20~25평형'·[24]·24 → 평 수 목록(값이 둘이면 작은 쪽이 앞). 읽을 수 없으면 None."""
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return [float(value)]
+    if isinstance(value, str):
+        if value.strip().lower() in BLANKS:
+            return None
+        found = [float(n) for n in re.findall(r"\d+(?:\.\d+)?", value.replace(",", ""))]
+    elif isinstance(value, (list, tuple)):
+        found = []
+        for item in value:
+            part = pyeong_numbers(item)
+            if part is None:
+                return None
+            found += part
+    else:
+        return None
+    if not found or len(found) > 2:
+        return None
+    if len(found) == 2:
+        found.sort()
+        if found[0] == found[1]:
+            found = found[:1]
+    return found
+
+
+def read_area(data: dict, notes: list[str]) -> dict:
+    """크기 입력 정리. 평으로 말한 크기('24평'·'24평형'·'20~25평')는 area_pyeong으로 옮긴다('전용 24평'은 전용면적이라 3.3을 곱한다).
+    과도기: 평에 3.3을 곱해 보낸 값(79 → 24평)은 area_pyeong에도 함께 적어 두고, 평형으로 읽을 조건일 때만 쓴다."""
+    if "area_pyeong" in data:
+        data["area_pyeong"] = None if is_blank(data["area_pyeong"]) else (
+            pyeong_numbers(data["area_pyeong"]) or data["area_pyeong"])
+    if "area_m2" not in data or is_blank(data["area_m2"]):
+        return data
+    given = data["area_m2"]
+    texts = [given] if isinstance(given, str) else [i for i in given if isinstance(i, str)] if isinstance(given, (list, tuple)) else []
+    joined = " ".join(texts)
+    if joined and "평" in joined and "전용" not in joined:
+        numbers = pyeong_numbers(given)
+        if numbers:
+            if not data.get("area_pyeong"):
+                data["area_pyeong"] = numbers
+            data["area_m2"] = None
+        return data
+    if joined and "전용" in joined:
+        return data
+    values = area_values(given)
+    numeric = (isinstance(values, (list, tuple)) and bool(values)
+               and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in values))
+    single = numeric and (len(values) == 1 or (len(values) == 2 and values[0] == values[1]))
+    if single and not data.get("area_pyeong") and float(values[0]) == int(values[0]):
+        echo = PYEONG_ECHO.get(int(values[0]))
+        if echo:
+            data["area_pyeong"] = [float(echo)]
+    return data
+
+
 def area_values(value):
-    """'59㎡'·'24평'·'50~70' → 숫자 목록. 평은 3.3을 곱해 반올림한다(지시문과 같은 규칙)."""
+    """'59㎡'·'전용 24평'·'50~70' → 숫자 목록. 전용이라고 적은 평만 3.3을 곱해 반올림한다(그 밖의 평은 area_pyeong으로 옮긴다)."""
     def number(item):
         if isinstance(item, str):
             found = re.search(r"\d+(?:\.\d+)?", item.replace(",", ""))
@@ -710,7 +786,11 @@ class HomeConditions(StrictModel):
     area_m2: list[float] | None = Field(
         default=None, min_length=1, max_length=2,
         description="전용면적 ㎡ 목록. 선택. [59]처럼 값 하나면 ±5㎡ 범위, [최소, 최대]면 그 범위. "
-                    "평은 3.3을 곱한 값(24평 = 79). 비어 있으면 rooms, 함께 살 인원, 가구 순으로 정한 크기")
+                    "평으로 말한 크기는 area_pyeong. 비어 있으면 rooms, 함께 살 인원, 가구 순으로 정한 크기")
+    area_pyeong: list[Annotated[float, Field(ge=1, le=200)]] | None = Field(
+        default=None, min_length=1, max_length=2,
+        description="말한 평 수 목록. [24]처럼 값 하나 또는 [최소, 최대]. 아파트를 포함해 찾을 때 16평 이상은 평형(공급면적)으로 읽어 "
+                    "전용면적으로 바꿈(24평형 = 전용 59㎡ 안팎). 15평 이하와 원룸·오피스텔·빌라만 찾을 때는 3.3을 곱한 전용면적")
     house_types: list[HouseType] | None = Field(
         default=None, min_length=1, max_length=4,
         description="주택 유형. 빌라 = 연립다세대, 단독주택·다가구 = 단독다가구, 원룸·투룸 = 오피스텔+연립다세대+단독다가구. "
@@ -849,6 +929,11 @@ class HomeConditions(StrictModel):
         return "both"
 
     @property
+    def area_given(self) -> bool:
+        """크기를 ㎡나 평으로 직접 말했는가."""
+        return self.area_m2 is not None or self.area_pyeong is not None
+
+    @property
     def budget_given(self) -> bool:
         return self.deposit_max_man is not None or self.rent_max_man is not None
 
@@ -899,6 +984,33 @@ class HomeConditions(StrictModel):
                "함께 사는 사람이 따로 보이지 않아")
         return "1인", f"{why} 1인가구로 보고 생활 편의 인프라(편의점·약국)를 확인했습니다."
 
+    def resolve_area(self, house_types) -> tuple[list[float] | None, str | None]:
+        """말한 크기를 전용면적 범위로. (범위 또는 None, 평형으로 읽었을 때의 가정 한 문장).
+        평으로 말했고 최솟값이 16평 이상이며 아파트를 포함해 찾고 방 구성이 원룸·투룸이 아니면 평형(공급면적)으로 읽는다.
+        그 밖의 평은 3.3을 곱한 전용면적이고 범위를 넓히지 않는다. ㎡와 평이 함께 오면 서로 맞을 때만(±1㎡) 평을 쓴다."""
+        area, pyeong = self.area_m2, self.area_pyeong
+        if pyeong and area is not None and abs((area[0] + area[1]) / 2 - sum(pyeong) / len(pyeong) * 3.3) > 1:
+            pyeong = None   # 다른 크기를 둘 다 말했으면 ㎡가 이긴다
+        if not pyeong:
+            return (list(area) if area is not None else None), None
+        low, high = min(pyeong), max(pyeong)
+        if low >= PYEONG_FORM_MIN and "아파트" in house_types and self.rooms not in ("원룸", "투룸"):
+            typical = (pyeong_type_m2(low), pyeong_type_m2(high))
+            result = [max(1.0, typical[0] - AREA_SPREAD_M2), typical[1] + AREA_SPREAD_M2]
+            size = span(f"{low:g}", f"{high:g}") + "평형"
+            exact = (pyeong_to_m2(low), pyeong_to_m2(high))
+            if low == high:
+                ask = f"{exact[0]:g}㎡쯤이어야 하면 '전용 {exact[0] - AREA_SPREAD_M2:g}∼{exact[0] + AREA_SPREAD_M2:g}㎡'"
+            else:
+                ask = f"{span(f'{exact[0]:g}', f'{exact[1]:g}')}㎡여야 하면 '전용 {span(f'{exact[0]:g}', f'{exact[1]:g}')}㎡'"
+            line = (f"아파트 {size}은 보통 전용 {span(f'{typical[0]:g}', f'{typical[1]:g}')}㎡라 "
+                    f"전용 {span(f'{result[0]:g}', f'{result[1]:g}')}㎡로 찾았어요. 전용면적이 {ask}처럼 범위로 말해 주세요.")
+            return result, line
+        if low == high:
+            center = pyeong_to_m2(low)
+            return [max(1.0, center - AREA_SPREAD_M2), center + AREA_SPREAD_M2], None
+        return [max(1.0, pyeong_to_m2(low)), pyeong_to_m2(high)], None
+
     def normalized(self, now: datetime | None = None):
         now = now or datetime.now(KST)
         now = now.astimezone(KST)
@@ -917,15 +1029,19 @@ class HomeConditions(StrictModel):
         said_occupants = occupants   # 크기는 말한 인원으로만 정한다(아래에서 채우는 2명은 크기에 쓰지 않는다)
         if household == "셰어" and occupants is None and self.household == "셰어":
             occupants = max(2, len(people), max(w.riders for w in self.workplaces))
-        area = self.area_m2
+        house_types = self.house_types
+        types_assumed = house_types is None
+        if types_assumed:
+            # 1인 원룸 계약은 다가구가 가장 많다(2026.09~11 광진구 월세 신규: 다가구 1,702·빌라 566·오피스텔 325건).
+            house_types = list(ROOM_TYPES) if household in ROOM_HOUSEHOLDS else list(FAMILY_TYPES)
+        area, pyeong_line = self.resolve_area(house_types)
         area_given = area is not None
         if area is None:
             area = default_area(household, said_occupants, self.rooms)
-        house_types = self.house_types
-        if house_types is None:
-            # 1인 원룸 계약은 다가구가 가장 많다(2026.09~11 광진구 월세 신규: 다가구 1,702·빌라 566·오피스텔 325건).
-            house_types = list(ROOM_TYPES) if household in ROOM_HOUSEHOLDS else list(FAMILY_TYPES)
+        if types_assumed:
             assumptions.append(f"주택 유형은 {'·'.join(house_types)}로 찾았습니다.")
+        if pyeong_line:
+            assumptions.append(pyeong_line)
         if "단독다가구" in house_types:
             if household == "1인" or (household == "셰어" and area[1] <= SHARE_DETACHED_MAX_M2):
                 assumptions.append("단독·다가구는 국토부 자료에 면적이 없어 크기로 거르지 않고 동네 시세에 함께 넣었습니다.")
@@ -998,6 +1114,7 @@ class HomeConditions(StrictModel):
                 target = next_weekday
         arrivals = [arrival.isoformat() for arrival in arrival_times(target)]
         result = self.model_copy(update={"workplaces": places, "house_types": house_types, "area_m2": area,
+                                         "area_pyeong": None,
                                          "deposit_max_man": deposit, "rent_max_man": rent,
                                          "arrival_date": target, "household": household,
                                          "occupants": occupants})
@@ -1009,7 +1126,7 @@ class HomeConditions(StrictModel):
 # ---------------------------------------------------------------------------
 FIELD_NAMES = {"workplaces": "자주 가는 곳", "query": "장소 이름", "label": "누가", "kind": "종류",
                "days_per_week": "주 몇 회", "people": "함께 가는 인원", "arrive_by": "도착 시각", "max_min": "최대 통근", "deal": "거래",
-               "deposit_max_man": "보증금(예산)", "rent_max_man": "월세", "assets_man": "모아 둔 돈", "area_m2": "크기",
+               "deposit_max_man": "보증금(예산)", "rent_max_man": "월세", "assets_man": "모아 둔 돈", "area_m2": "크기", "area_pyeong": "크기(평)",
                "house_types": "주택 유형", "priority": "통근 기준", "family": "아이 정보", "stage": "아이 시기",
                "kids": "자녀", "household": "가구", "occupants": "함께 살 인원", "rooms": "방 구성", "arrival_date": "기준 날짜", "leave_time": "끝나는 시각", "region_queries": "찾을 지역",
                "top_k": "보여 줄 동네 수", "school_focus": "학원 접근성이 중요한지",

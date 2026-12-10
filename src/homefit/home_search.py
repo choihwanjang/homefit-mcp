@@ -27,6 +27,7 @@ from .links import attach_naver_links, filter_enabled, kakao_car_url, link_condi
 from .market import (
     EVIDENCE_SOLID,
     clean_complexes,
+    evidence_band,
     exclusion_totals,
     full_place_name,
     group_dongs,
@@ -41,7 +42,7 @@ from .tradeoffs import commute_ok, compute_tradeoffs, empty_hint
 from .units import half_up, move_word, span
 
 log = logging.getLogger("homefit")
-RULES_VERSION = 15  # 판정·순위 규칙의 판 번호. 결과 캐시 키에 들어가 규칙이 바뀌면 옛 결과가 나가지 않는다.
+RULES_VERSION = 16  # 판정·순위 규칙의 판 번호. 결과 캐시 키에 들어가 규칙이 바뀌면 옛 결과가 나가지 않는다.
 PUBLIC_PARALLEL = 6    # 실거래 조회를 한 번에 몇 개씩 부를지. 캐시가 빈 첫 실행 시간을 줄인다.
 GEOCODE_PARALLEL = 8   # 단지 주소 → 좌표
 LIFE_PARALLEL = 5      # 최종 동네의 생활 시설
@@ -54,6 +55,8 @@ ACADEMY_RETRY_PAUSE = 1.0   # 다시 세기 전에 쉬는 시간(초)
 ACADEMY_STAGE_SECONDS = 25   # 한 번의 학원 수 세기 단계가 쓸 수 있는 시간(초). 넘으면 남은 동네는 부르지 않는다. 상가정보가 캐시 없이 호출당 1초 남짓 걸려(동시 2개) 10초로는 8곳밖에 못 세서 25초로 했다(2026-12 실호출).
 ACADEMY_RESERVE = 40   # 학원 수에 쓰지 않고 남겨 둘 공공데이터 호출 수(생활·실거래 조회 몫)
 ACADEMY_PARTIAL_RATIO = 3   # 못 센 동네 수 × 3 ≤ 맞는 동네 수일 때만 센 동네끼리 순위를 매긴다
+COST_MARKET_SLOTS = 4   # 비용 우선일 때 경로 자리 가운데 계약이 많은 동네(예산 안 EVIDENCE_WIDE건 이상)에 따로 두는 수
+COST_MARKET_GEOCODE = 6   # 같은 기준으로 좌표를 먼저 찾는 동네 수
 ACADEMY_BANDS = (200, 90)   # 반경 1km 입시·교과학원 수 구간 경계. 12곳 표본(2026-12)에서 비어 있던 자리라 표본이 늘어 바뀌면 RULES_VERSION을 올린다.
 STATION_RADIUS_M = 500    # 자주 가는 곳 근처 역(노선 이름을 알려고 한 번 찾는다)
 
@@ -216,6 +219,7 @@ def margin_dongs(prov, stage2_n, conditions, band_of, room, n_places) -> list:
 
     def head_of(d):
         return (d["fits"], tier_of(d) if d["fits"] else 0,
+                evidence_band(d) if d["fits"] else 0,
                 band_of(d) if d["fits"] and conditions.ranking_goal not in ("cost", "commute") else 0,
                 round(d["miss_score"], 1))
 
@@ -462,7 +466,7 @@ HOUSEHOLD_SEEN = {"1인": "1인 가구로", "신혼": "신혼 가구로", "가�
 def refine_hints(raw, conditions, *, no_solid_fit=False):
     """말하지 않아 기본값을 쓴 것 중 결과를 가장 크게 바꾸는 것부터 최대 3개."""
     hints = []
-    if raw.area_m2 is None and no_solid_fit and conditions.household in ("신혼", "가족"):
+    if not raw.area_given and no_solid_fit and conditions.household in ("신혼", "가족"):
         low, high = conditions.area_m2
         pyeong = {(79, 89): "(30평대)", (54, 64): "(20평대)"}.get((half_up(low), half_up(high)), "")
         hints.append(f"크기를 적지 않아 전용 {span(half_up(low), half_up(high))}㎡{pyeong}로 찾았어요. "
@@ -484,7 +488,7 @@ def refine_hints(raw, conditions, *, no_solid_fit=False):
         hints.append(f"가구를 적지 않아 {HOUSEHOLD_SEEN[conditions.household]} 봤어요. 가구에 따라 크기와 확인하는 시설이 달라져요.")
     if conditions.household == "가족" and not (conditions.family and conditions.family.stage):
         hints.append("아이 시기(영유아·초등·중고등)를 적으면 그 시기에 필요한 시설만 골라 보여 드려요.")
-    if raw.area_m2 is None and not any("크기를 적지" in h for h in hints):
+    if not raw.area_given and not any("크기를 적지" in h for h in hints):
         low, high = conditions.area_m2
         hints.append(f"크기를 적지 않아 전용 {span(half_up(low), half_up(high))}㎡로 찾았어요. 원하는 크기를 적으면 시세가 더 정확해져요.")
     return hints[:3]
@@ -603,10 +607,28 @@ class Searcher:
 
     async def stage1(self, dongs, geocode_cap, slots):
         """상위 동네의 대표 단지 1번 좌표를 찾고, 경로 조회 자리를 priority에 맞춰 나눠 준다."""
-        order = sorted(dongs, key=lambda d: (not d["budget_match"], d["evidence"] == "참고", d["budget_over_pct"],
-                                             cost_rank(d, self.c) if self.c.ranking_goal == "cost" else 0,
+        cost = self.c.ranking_goal == "cost"
+        order = sorted(dongs, key=lambda d: (not d["budget_match"], d["evidence"] == "참고", evidence_band(d),
+                                             d["budget_over_pct"],
+                                             cost_rank(d, self.c) if cost else 0,
                                              -d["evidence_n"], d["key"]))
+        # 비용 우선이면 계약이 많은 동네(예산 안 EVIDENCE_WIDE건 이상)가 싼 동네에 밀려 좌표·경로를 못 받지 않게 자리를 따로 둔다.
+        market = sorted([d for d in dongs if d["budget_match"] and d["evidence"] != "참고" and evidence_band(d) == 0],
+                        key=lambda d: (-d["evidence_n"], d["key"])) if cost else []
         targets = order[:geocode_cap]
+        if market and geocode_cap > COST_MARKET_GEOCODE:
+            targets = order[:geocode_cap - COST_MARKET_GEOCODE]
+            seen_targets = {d["key"] for d in targets}
+            for dong in market[:COST_MARKET_GEOCODE]:
+                if dong["key"] not in seen_targets:
+                    targets.append(dong)
+                    seen_targets.add(dong["key"])
+            for dong in order[len(targets):]:   # 겹쳐서 빈 자리는 순서대로 채워 호출 수를 같게 둔다
+                if len(targets) >= geocode_cap:
+                    break
+                if dong["key"] not in seen_targets:
+                    targets.append(dong)
+                    seen_targets.add(dong["key"])
         await self.locate_first(targets)
         located = [d for d in targets if self.st(d)["first"] is not None]
         info = {}
@@ -616,18 +638,26 @@ class Searcher:
             main = main_est(est, self.c, self.limits)
             info[dong["key"]] = (main, can_keep_limits(est, self.limits), max(est.values()))
         n_budget = slots * 2 // 5
-        by_budget = sorted(located, key=lambda d: (not d["budget_match"], d["evidence"] == "참고",
+        by_budget = sorted(located, key=lambda d: (not d["budget_match"], d["evidence"] == "참고", evidence_band(d),
                                                    not info[d["key"]][1], info[d["key"]][0], d["key"]))
-        by_commute = sorted(located, key=lambda d: (not info[d["key"]][1], info[d["key"]][0], d["key"]))
-        by_far = sorted(located, key=lambda d: (info[d["key"]][2], d["key"]))
-        if self.c.ranking_goal == "cost":
+        # 계약이 적은 동네(EVIDENCE_WIDE건 미만)는 어차피 뒤에 서므로 통근 자리도 계약이 많은 동네에 먼저 준다.
+        by_commute = sorted(located, key=lambda d: (evidence_band(d), not info[d["key"]][1], info[d["key"]][0], d["key"]))
+        by_far = sorted(located, key=lambda d: (evidence_band(d), info[d["key"]][2], d["key"]))
+        market_picks: list = []
+        if cost:
             # 경로 조회 한도에 들 후보를 고를 때부터 비용을 반영한다. 최종 표만 재정렬하지 않는다.
-            by_budget = sorted(located, key=lambda d: (not d["budget_match"], d["evidence"] == "참고",
+            by_budget = sorted(located, key=lambda d: (not d["budget_match"], d["evidence"] == "참고", evidence_band(d),
                                                        not info[d["key"]][1], cost_rank(d, self.c),
                                                        info[d["key"]][0], d["key"]))
             n_budget = slots
+            market_picks = [d for d in market if d["key"] in info and info[d["key"]][1]][:COST_MARKET_SLOTS]
+            if market_picks and slots > COST_MARKET_SLOTS:
+                n_budget = slots - COST_MARKET_SLOTS
+            else:
+                market_picks = []
         chosen, seen = [], set()
-        for dong in by_budget[:n_budget] + by_commute + by_far:
+        rest = by_budget[n_budget:] if cost else []   # 비용 우선은 계약이 많은 동네 몫을 뺀 나머지도 비용 순으로 채운다
+        for dong in by_budget[:n_budget] + market_picks + rest + by_commute + by_far:
             if dong["key"] not in seen and len(chosen) < slots:
                 chosen.append(dong)
                 seen.add(dong["key"])
@@ -747,8 +777,10 @@ class Searcher:
 
     def sort_items(self, items):
         c = self.c
+        # 근거 구간(예산 안 계약 8건 이상 먼저)은 학원 구간·통근·비용보다 앞선다. 맞지 않는 동네는 0이라 순서가 같다.
         # 학원 구간은 학군을 중시하고 모든 맞는 동네의 수를 얻었을 때만 academy_bands에 있다. 없으면 0이라 순서가 같다.
         items.sort(key=lambda d: (not d["fits"], tier_of(d) if d["fits"] else 0,
+                                  evidence_band(d) if d["fits"] else 0,
                                   self.academy_band_of(d) if d["fits"] and c.ranking_goal not in ("cost", "commute") else 0,
                                   round(d["miss_score"], 1), rank_key(d, c)))
 
@@ -876,6 +908,64 @@ def absent_regions(results, all_measured, places, conditions) -> list[dict]:
             kind = "thin"   # 예산은 맞지만 예산 안 계약이 적다
         return [{**base, "kind": kind, "name": nearest["dong"], "over_pct": pct}]
     return []
+
+
+OMITTED_MAX = 2   # 요약에 이름을 적는 빠진 동네 수
+
+
+def omitted_dongs(results, all_measured, conditions, academy=None) -> list[dict]:
+    """조건에 맞고 계약도 많은데(근거 구간 0, 충분) 표에 들지 못한 동네(최대 2곳, 계약 많은 순). 통근을 잰 동네 묶음의 값만 쓰고 호출은 없다.
+    why는 표 끝 동네와 값을 견줘 사실일 때만 비용·통근으로 적고, 아니면 order(순서에서 뒤)로 둔다."""
+    if not results:
+        return []
+    shown = {item["key"] for item in results}
+    pool = [d for d in all_measured if d["fits"] and tier_of(d) == 0 and evidence_band(d) == 0 and d["key"] not in shown]
+    pool.sort(key=lambda d: (-d["evidence_n"], d["key"]))
+    picked = pool[:OMITTED_MAX]
+    if not picked:
+        return []
+    last = results[-1]
+    budget_given = conditions.budget_given
+    out = []
+    why, values = "order", None
+    if conditions.ranking_goal == "cost":
+        costs = [cost_rank(d, conditions) for d in picked]
+        if all(c != float("inf") and c > cost_rank(last, conditions) for c in costs):
+            why, values = "cost", costs
+    elif conditions.academy_ranking and academy:
+        # 학원 접근성 우선이면 실제로 앞을 가른 값(학원 수)을 적는다. 세지 못한 동네가 있으면 순서에서 뒤로만 둔다.
+        counts = [(academy.get(d["key"]) or {}).get("count") for d in picked]
+        last_count = (academy.get(last["key"]) or {}).get("count")
+        if last_count is not None and all(c is not None and c < last_count for c in counts):
+            why, values = "academy", counts
+    elif not conditions.academy_ranking and (conditions.priority == "both" or conditions.priority.startswith("favor:")):
+        mains = [rank_main(d["commute"], conditions) for d in picked]
+        if all(m > rank_main(last["commute"], conditions) for m in mains):
+            why, values = "commute", mains
+    for index, d in enumerate(picked):
+        out.append({"key": d["key"], "name": d["name"], "dong": d["dong"], "evidence_n": d["evidence_n"],
+                    "why": why, "value": None if values is None else round(values[index], 1),
+                    "budget_given": budget_given})
+    return out
+
+
+PRICIER_MAX = 2            # 예산을 조금 넘어 뺀 동네를 몇 곳까지 알릴지
+PRICIER_OVER_PCT = 20.0   # 싼 쪽 1/4 시세가 예산을 이만큼(%)까지 넘는 동네만(훨씬 비싼 곳은 말하지 않는다)
+PRICIER_MIN_DEALS = 8     # 같은 크기 계약이 이만큼 있는 동네만(거래가 많아 사람들이 찾는 곳)
+
+
+def pricier_dongs(dongs, results, all_measured, conditions) -> list[dict]:
+    """예산을 조금 넘어 처음부터 뺀, 거래가 많은 동네(최대 2곳, 예산에 가까운 순). 호출은 없고 통근은 재지 않았다.
+    통근 범위 밖 동네를 고르지 않도록, 맞는 동네가 하나라도 나온 시군구 안에서만 고른다."""
+    if not results or not conditions.budget_given:
+        return []
+    shown = {item["key"] for item in results}
+    fit_regions = {d["region_code"] for d in all_measured if d.get("fits")}
+    pool = [d for d in dongs if not d["budget_match"] and d["key"] not in shown and d["region_code"] in fit_regions
+            and d["budget_over_pct"] <= PRICIER_OVER_PCT and len(d.get("_deals") or ()) >= PRICIER_MIN_DEALS]
+    pool.sort(key=lambda d: (d["budget_over_pct"], -len(d["_deals"]), d["key"]))   # 예산에 가까운 곳부터
+    return [{"key": d["key"], "name": d["name"], "dong": d["dong"], "deals": len(d["_deals"]),
+             "median_man": d["price"]["median_man"]} for d in pool[:PRICIER_MAX]]
 
 
 async def search(conditions: HomeConditions, maps, routes, public, *, now=None, max_regions=10,
@@ -1141,6 +1231,8 @@ async def search(conditions: HomeConditions, maps, routes, public, *, now=None, 
         item["life"] = life
     attach_place_values(results, places, conditions)
     absent = absent_regions(results, all_measured, places, conditions)
+    omitted = omitted_dongs(results, all_measured, conditions, searcher.academy)
+    pricier = pricier_dongs(dongs, results, all_measured, conditions)
     failed_months: dict[str, list[str]] = {}
     for u in unverified:
         if u.get("kind") == "fetch":
@@ -1167,7 +1259,7 @@ async def search(conditions: HomeConditions, maps, routes, public, *, now=None, 
         "results": results, "fits_count": fits, "solid_fits_count": solid_fits, "strict_fits_count": strict_fits,
         "unverified": unverified,
         "tradeoffs": tradeoffs, "empty_hint": empty, "place_warnings": place_warnings,
-        "places": places, "absent": absent,
+        "places": places, "absent": absent, "omitted": omitted, "pricier": pricier,
         "what_if": what_if(all_measured, conditions), "refine": refine,
         "budget_given": conditions.budget_given,
         "stats": {"regions": len(regions), "reachable_regions": plan.reachable_count or len(regions),
@@ -1202,6 +1294,9 @@ async def search(conditions: HomeConditions, maps, routes, public, *, now=None, 
     # 지도 링크 필터는 사용자가 직접 준 조건만 쓴다(서버가 가정한 주택 유형·면적은 걸지 않는다)
     attach_naver_links(results, link_conditions(conditions, raw_conditions))
     result["notes"] = build_notes(raw_conditions, place_notes, plan.notes, note)
+    pyeong_note = next((a for a in assumptions if "평형은 보통 전용" in a), None)   # 평형으로 읽었으면 요약에도 알린다
+    if pyeong_note:
+        result["notes"].insert(0, pyeong_note)
     result["resume_line"] = resume_line(result["conditions"], result["given"])
     with timer.stage("render"):
         result["report_markdown"] = render(result)

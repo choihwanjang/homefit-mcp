@@ -75,7 +75,7 @@ def test_render_is_deterministic_and_has_table(monkeypatch):
     assert text.startswith("**조건에 맞는 동네 1곳 · 조건을 조금 벗어난 대안 1곳**")
     assert "| 동네 | 통근(남편·아내) | 전세 |" in text and "| 2. 신림동 | 46분 · 23분 | 4억 1,000만 |" in text
     assert "| 1. 봉천동 | 46분 · 23분 | 3억 5,000만 |" in text
-    assert "- **관악구 봉천동**: 최근 계약 5건 중 3건이 예산 안 · 봉천역 300m · [매물 지도](https://land.example/1)" in text
+    assert "- **관악구 봉천동**: 최근 계약 5건 중 3건이 예산 안 · 봉천역 300m · 예산 안 계약 3건뿐 · [매물 지도](https://land.example/1)" in text
     assert "- **관악구 신림동**: 남편 통근 2분 초과 · 최근 계약 2건 중 0건이 예산 안 · 봉천역 300m" in text
     # 표는 3열이고, 한 동네의 사실은 '동네별 자세히'의 한 덩이에 모인다
     block = text.split("### 1. 관악구 봉천동 · 조건에 맞음\n")[1].split("\n\n")[0]

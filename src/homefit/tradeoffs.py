@@ -131,7 +131,7 @@ async def compute_tradeoffs(pool, conditions, raw_conditions, top_k, raw, region
     reach_keys = {d["key"] for d in pool if commute_ok(d, conditions)}
     household = conditions.household
     small = smaller_area(conditions)
-    if reach_keys and raw_conditions.area_m2 is None and small and base_n < top_k:
+    if reach_keys and not raw_conditions.area_given and small and base_n < top_k:
         found = count_solid_dongs(raw, conditions.model_copy(update={"area_m2": small}), reach_keys)
         if found:
             out.append({"kind": "area", "area_m2": small, "count": len(found),

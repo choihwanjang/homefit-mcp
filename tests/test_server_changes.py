@@ -224,7 +224,7 @@ def test_error_report_ends_with_the_right_next_step(code, expected, absent):
 def dong(**changes):
     item = {"name": "광진구 화양동", "commute": {"나": 30.0}, "fits": True, "misses": [], "budget_match": True,
             "price": {"deal": "전세", "median_man": 20000, "low_man": 19000, "high_man": 21000, "new_deals": 12,
-                      "budget_matching_deals": 7},
+                      "budget_matching_deals": 9},
             "complexes": [{"name": "단지", "house_type": "아파트"}],
             "life": {"nearest_station": {"status": "verified", "radius_m": 1500,
                                          "places": [{"name": "건대입구역 2호선", "straight_distance_m": 300}]}}}

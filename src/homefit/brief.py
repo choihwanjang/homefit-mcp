@@ -15,7 +15,7 @@ from datetime import date
 
 from . import amenities as amenity_data
 from .conditions import PREFERENCE_NOTES, ROOM_HOUSEHOLDS, area_reason, josa
-from .market import rent_extra_for, rent_per_1000_man
+from .market import EVIDENCE_WIDE, evidence_band, rent_extra_for, rent_per_1000_man
 from .report import (
     DEAL_ENDED_NOTE,
     JEONSE_GUARD,
@@ -89,7 +89,7 @@ def build_given(raw) -> dict:
     family = raw.family
     return {"household": raw.household is not None or bool(family and (family.kids or family.stage)),
             "occupants": raw.occupants is not None, "rooms": raw.rooms is not None,
-            "area_m2": raw.area_m2 is not None, "house_types": raw.house_types is not None,
+            "area_m2": raw.area_given, "house_types": raw.house_types is not None,
             "top_k": "top_k" in raw.model_fields_set and raw.top_k != 5,
             "region_queries": raw.region_queries is not None, "school_focus": bool(raw.school_focus), "amenities": bool(raw.amenities),
             "places": [{"label": not is_auto_label(w), "arrive_by": w.arrive_by is not None,
@@ -178,9 +178,9 @@ def resume_line(cond: dict, given: dict) -> str:
         low, high = cond["area_m2"]
         parts.append(f"전용 {span(f'{low:g}', f'{high:g}')}㎡")
     more = []
-    if given.get("school_focus") and cond.get("school_focus"):
-        more.append("학원 접근성 중요")
     goal = cond.get("ranking_goal")
+    if given.get("school_focus") and cond.get("school_focus") and goal != "academy":   # academy는 아래 '학원 접근성 우선'이 같은 말이다
+        more.append("학원 접근성 중요")
     if goal:
         more.append({"cost": "비용 우선", "commute": "통근 우선", "academy": "학원 접근성 우선"}[goal])
     if given.get("amenities") and cond.get("amenities"):
@@ -354,10 +354,9 @@ ACADEMY_PARTIAL_SHORT = " 학원 수를 확인하지 못한 {n}곳은 그 뒤에
 ACADEMY_REASON_TAG = " (진단 코드: {reason})"
 # 요약용 짧은 문구. 순서를 바꿨는지는 위 긴 문구가 assumptions에 들어 있는지로 알아본다(report·home_search가 그 긴 문구를 쓴다).
 ACADEMY_DETAIL_NOTE = "입시·교과학원 수는 대표 단지 반경 1km 등록 기준이라 영업 여부는 확인하지 않았어요."
-ACADEMY_RANK_SHORT = ("학원 접근성이 중요해서 반경 1km 입시·교과학원이 200곳 이상, 90곳 이상, 그 밖의 순서로 두고 "
-                      "같은 구간은 통근 순으로 정했어요.")
-ACADEMY_RANK_SHORT_REL = ("학원 접근성이 중요해서 반경 1km 입시·교과학원이 200곳 이상, 90곳 이상, 그 밖의 순서로 두고, "
-                          "그 밖의 동네끼리는 가장 많은 곳의 절반({cut}곳) 이상을 앞에 뒀어요. 같은 구간은 통근 순이에요.")
+ACADEMY_RANK_SHORT = "학원 접근성이 중요해서 반경 1km 입시·교과학원이 많은 동네를 앞에 뒀어요(200곳 이상 → 90곳 이상 → 그 밖). 같은 구간은 통근 순이에요."
+ACADEMY_RANK_SHORT_REL = ("학원 접근성이 중요해서 반경 1km 입시·교과학원이 많은 동네를 앞에 뒀어요"
+                          "(200곳 이상 → 90곳 이상 → {cut}곳 이상 → 그 밖). 같은 구간은 통근 순이에요.")
 
 
 def academy_piece(item: dict, focus: bool) -> str | None:
@@ -764,6 +763,68 @@ def absent_line(result: dict) -> str | None:
     return f"{region}에서 {absent['word']}을 잰 동네 {absent['measured']}곳은 {absent['word']}이 {bound} 넘었어요."
 
 
+def same_dong_absent(result: dict) -> bool:
+    """absent가 '순위에서 밀림'이고 그 동네가 omitted에도 있으면 True."""
+    absent = (result.get("absent") or [None])[0]
+    return bool(absent and absent.get("kind") == "rank"
+                and absent.get("name") in {o.get("dong") for o in result.get("omitted") or []})
+
+
+def omitted_line(result: dict) -> str | None:
+    """조건에 맞고 계약도 많은데 표에 들지 못한 동네를 한 줄로(home_search.omitted_dongs가 계산해 둔 값)."""
+    omitted = result.get("omitted") or []
+    if not omitted:
+        return None
+    # 같은 이름의 동네가 여러 시·구에 있어(수원·성남 정자동 등) 시·구까지 적는다.
+    joined = group_names(omitted)
+    what = "예산 안 " if omitted[0].get("budget_given", True) else ""
+    counts = "·".join(f"{o['evidence_n']}건" for o in omitted)
+    shown = len(result.get("results") or [])
+    why, cond = omitted[0].get("why"), result["conditions"]
+    if why == "cost":
+        if cond.get("deal") == "전세":
+            amounts = [money(o["value"]) for o in omitted]
+            reason = f"예산 안 전세 계약의 가운데 값이 {'·'.join(amounts)}으로 더 높아"
+        else:
+            values = [half_up(o["value"]) for o in omitted]
+            low, high = min(values), max(values)
+            reason = f"예시 계약의 월 부담이 월 {span(f'{low}만', f'{high}만')}으로 더 높아"
+    elif why == "academy":
+        reason = "반경 1km 학원이 " + "·".join(f"{o['value']:g}곳" for o in omitted) + "으로 표의 동네보다 적어"
+    elif why == "commute":
+        reason = "통근이 " + "·".join(f"{half_up(o['value'])}분" for o in omitted) + "으로 더 길어"
+    else:
+        reason = "순서에서 뒤라"
+    return f"{joined}도 조건에 맞고 계약이 많지만({what}{counts}) {reason} 이번 {shown}곳에는 들지 않았어요."
+
+
+def group_names(items: list[dict]) -> str:
+    """같은 시·구면 "분당구 서현동·수내동"처럼 한 번만, 다르면 시·구까지 각각 적는다."""
+    heads = {o["name"].rsplit(" ", 1)[0] if " " in o["name"] else "" for o in items}
+    if len(heads) == 1 and next(iter(heads)):
+        return f"{next(iter(heads))} " + "·".join(o["dong"] for o in items)
+    return "·".join(o["name"] for o in items)
+
+
+def pricier_line(result: dict) -> str | None:
+    """예산을 조금 넘어 처음부터 뺀, 거래가 많은 동네를 한 줄로(home_search.pricier_dongs가 계산해 둔 값)."""
+    pricier = result.get("pricier") or []
+    if not pricier:
+        return None
+    cond = result["conditions"]
+    if cond.get("deal") == "전세":
+        lows = [o["median_man"] for o in pricier]
+        value = money(min(lows)) if min(lows) == max(lows) else span(money(min(lows)), money(max(lows)))
+        what = f"전세 가운데 값이 {value}"
+    else:
+        lows = [half_up(o["median_man"]) for o in pricier]
+        value = f"월 {lows[0]}만" if min(lows) == max(lows) else f"월 {span(f'{min(lows)}만', f'{max(lows)}만')}"
+        what = f"월세 가운데 값이 {value}"
+    # 싼 쪽 1/4 시세가 예산을 넘은 동네다(가운데 값이 예산보다 낮을 수도 있어 "예산 안 계약이 드물어"로 적는다).
+    return (f"{group_names(pricier)}{josa(pricier[-1]['dong'], '은', '는')} 같은 크기 계약 가운데 예산 안이 드물어"
+            f"({what}) 이번 비교에서 뺐어요. 통근은 재지 않았어요.")
+
+
 def region_guide_line(result: dict) -> str | None:
     """멀게 느껴지는 동네가 있고 사용자가 지역을 말하지 않았으면, 지역을 말해 달라는 한 줄."""
     given = result.get("given") or {}
@@ -927,7 +988,10 @@ def basis_block(result: dict, level: int, shown: list[dict], names: dict[int, st
     if shown:
         when = months_text(result.get("months") or [])
         first = f"{when}에 실제 계약된 값이에요" if when else "최근에 실제 계약된 값이에요"
-        text = f"{first}(갱신 계약·관리비 제외). 지금 나온 매물은 이보다 높을 수 있어요."
+        if cond.get("deal") == "월세":
+            text = f"{first}(갱신 계약 제외). 관리비는 이 자료에 없어 월세와 따로 들어요. 지금 나온 매물은 이보다 높을 수 있어요."
+        else:
+            text = f"{first}(갱신 계약·관리비 제외). 지금 나온 매물은 이보다 높을 수 있어요."
         if range_cells(shown):
             text += " 표의 범위는 예산 안 계약만 본 값이에요."
         lines.append(f"- 가격: {text}")
@@ -938,6 +1002,9 @@ def basis_block(result: dict, level: int, shown: list[dict], names: dict[int, st
         lines.append(f"- {move}: {day.isoformat()}({WEEKDAYS[day.weekday()]}) 대중교통 예상 시간이에요.")
     except ValueError:
         lines.append(f"- {move}: 대중교통 예상 시간이에요.")
+    order_line = band_note(result) if level < 3 else None
+    if order_line:
+        lines.append(order_line)
     assumed = assumed_sentences(cond, given)
     if assumed:
         lines.append(f"- 말씀 안 하신 조건: {' '.join(assumed)}")
@@ -972,10 +1039,23 @@ def basis_block(result: dict, level: int, shown: list[dict], names: dict[int, st
 def ranking_note(cond: dict) -> str | None:
     if cond.get("ranking_goal") != "cost":
         return None
-    metric = "전세 계약 중앙값(예산 안 계약이 있으면 그 기준)" if cond.get("deal") == "전세" else "동네별 예시 계약의 환산 월 부담"
-    return (f"비용 우선: 조사한 조건 충족 후보는 근거 수준이 같은 묶음 안에서 {metric}이 낮은 순이에요. "
-            "조건을 벗어난 대안은 기존처럼 조건 초과 정도를 먼저 비교해요. "
-            + ("보증금 초과분은 기존 기준인 연 5%로 월 부담에 더해 비교해요." if cond.get("deal") == "월세" else ""))
+    thin = f"예산 안 계약이 {EVIDENCE_WIDE}건 미만인 동네는 그 뒤예요."
+    if cond.get("deal") == "전세":
+        return f"비용 우선: 조건에 맞는 동네를 예산 안 전세 계약의 가운데 값이 낮은 순으로 뒀어요. {thin}"
+    return ("비용 우선: 조건에 맞는 동네를 동네마다 고른 예시 계약의 월 부담(월세 + 상한을 넘는 보증금의 연 5%)이 낮은 순으로 뒀어요. "
+            + thin)
+
+
+def band_note(result: dict) -> str | None:
+    """비용 우선이 아닌데 표시된 맞는 동네에 계약이 많은 동네와 적은 동네가 섞여 있을 때의 순서 설명 한 줄."""
+    cond = result["conditions"]
+    if cond.get("ranking_goal") == "cost":
+        return None
+    bands = {evidence_band(item) for item in result.get("results") or [] if item.get("fits")}
+    if bands != {0, 1}:
+        return None
+    what = "예산 안 계약" if result.get("budget_given", True) else "계약"
+    return f"- 순서: {what}이 {EVIDENCE_WIDE}건 미만인 동네는 뒤에 뒀어요."
 
 
 def notes_lines(result: dict) -> list[str]:
@@ -1087,9 +1167,17 @@ def summary_parts(result: dict, level: int = 0) -> tuple[list[str], list[str]]:
         rank = result.get("academy_rank") or {}
         body += ["", academy_note(level, assumed, rank.get("relative_min"), rank)]
     if results:
+        omitted = omitted_line(result) if level < 2 else None
         absent = absent_line(result) if level < 2 else None
+        if absent and omitted and same_dong_absent(result):
+            absent = None   # 같은 동네를 두 번 말하지 않는다
         if absent:
             body += ["", absent]
+        if omitted:
+            body += ["", omitted]
+        pricier = pricier_line(result) if level < 2 else None
+        if pricier:
+            body += ["", pricier]
         solid_all = all(evidence_of(item) in ("충분", "충분(6개월)") for item in results)
         lines = tradeoff_lines(result.get("tradeoffs") or [], cond, brief=True)
         if not solid_all and not lines:
@@ -1129,12 +1217,20 @@ def render_summary(result: dict) -> str:
     limit = limit_from_env("HOMEFIT_SUMMARY_LIMIT", SUMMARY_LIMIT)
     raw_limit = max(limit, limit_from_env("HOMEFIT_SUMMARY_RAW_LIMIT", SUMMARY_RAW_LIMIT))
     text = ""
+    # 예산을 조금 넘어 뺀 동네 줄은 덧붙임이라, 단계마다 넣어 보고 넘치면 그 줄만 빼고 같은 단계를 다시 본다.
+    # 둘 다 넣을 자리가 없으면 예산 때문에 뺀 동네(사용자가 "왜 없지?" 하고 찾는 곳)를 먼저 남긴다.
+    tries = [result]
+    if result.get("pricier"):
+        if result.get("omitted"):
+            tries.append({**result, "omitted": []})
+        tries.append({**result, "pricier": []})
     for level in range(MAX_LEVEL + 1):
-        body, tail = summary_parts(result, level)
-        # 꼬리 줄은 빈 줄로 띄운다. 줄바꿈 하나는 마크다운 화면에서 한 문단으로 합쳐 그려진다.
-        text = sanitize_tilde("\n".join([*body, "", "\n\n".join(tail)]))
-        if visible_length(text) <= limit and len(text) <= raw_limit:
-            break
+        for trial in tries:
+            body, tail = summary_parts(trial, level)
+            # 꼬리 줄은 빈 줄로 띄운다. 줄바꿈 하나는 마크다운 화면에서 한 문단으로 합쳐 그려진다.
+            text = sanitize_tilde("\n".join([*body, "", "\n\n".join(tail)]))
+            if visible_length(text) <= limit and len(text) <= raw_limit:
+                return text
     return text
 
 

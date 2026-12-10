@@ -404,7 +404,7 @@ def test_academy_order_rule_or_skip_is_stated_in_the_summary():
     ranked = with_academy(result())
     ranked["assumptions"] = [ACADEMY_RANK_NOTE]
     ranked_text = render_summary(ranked)
-    assert ACADEMY_RANK_NOTE not in ranked_text and "200곳 이상, 90곳 이상, 그 밖의 순서로" in ranked_text
+    assert ACADEMY_RANK_NOTE not in ranked_text and "200곳 이상 → 90곳 이상 → 그 밖" in ranked_text
     assert "학원 수는 등록 기준이라" in ranked_text
     skipped = with_academy(result(), status="unverified")
     skipped["assumptions"] = [ACADEMY_SKIP_NOTE]
@@ -798,3 +798,82 @@ def test_resume_line_carries_the_riders_and_four_place_head_has_no_repeated_name
     assert resume_line({**data["conditions"], "workplaces": [only_count]},
                        {**data["given"], "places": [{**data["given"]["places"][0], "days_per_week": False}]}
                        ).startswith("나+상욱+환 건국대학교 (학교) 3명")
+
+
+# ---- v0.12.0 문구: 비용 머리말, 순서 줄, 관리비, 학원 접근성 중복 ----------------------------------
+def test_resume_line_says_academy_once():
+    raw = {"workplaces": [{"query": "판교역"}], "household": "가족", "deal": "전세", "deposit_max_man": 50000,
+           "ranking_goal": "academy"}
+    parsed = HomeConditions.model_validate(raw)
+    data = result()
+    data["conditions"].update(school_focus=True, ranking_goal="academy")
+    line = resume_line(data["conditions"], build_given(parsed))
+    assert line.count("학원 접근성") == 1 and "학원 접근성 우선" in line
+    old = {**raw, "ranking_goal": None, "school_focus": True}
+    data["conditions"].update(ranking_goal=None)
+    assert "학원 접근성 중요" in resume_line(data["conditions"], build_given(HomeConditions.model_validate(old)))
+
+
+def test_cost_ranking_note_is_one_line_per_deal_and_names_the_eight_contract_rule():
+    from homefit.brief import ranking_note
+    rent = ranking_note({"ranking_goal": "cost", "deal": "월세"})
+    assert rent == ("비용 우선: 조건에 맞는 동네를 동네마다 고른 예시 계약의 월 부담(월세 + 상한을 넘는 보증금의 연 5%)이 낮은 순으로 뒀어요. "
+                    "예산 안 계약이 8건 미만인 동네는 그 뒤예요.")
+    lease = ranking_note({"ranking_goal": "cost", "deal": "전세"})
+    assert lease == ("비용 우선: 조건에 맞는 동네를 예산 안 전세 계약의 가운데 값이 낮은 순으로 뒀어요. "
+                     "예산 안 계약이 8건 미만인 동네는 그 뒤예요.")
+    assert ranking_note({"ranking_goal": "commute", "deal": "전세"}) is None and "\n" not in rent
+
+
+def test_order_line_shows_only_when_wide_and_thin_dongs_are_mixed_and_not_for_cost():
+    data = result()
+    data["results"][1].update(fits=True, misses=[], budget_match=True, evidence="충분")   # 둘 다 맞는 동네로 둔다
+    for item, n in zip(data["results"], (20, 5), strict=True):
+        item["evidence_n"] = n
+    assert "- 순서: 예산 안 계약이 8건 미만인 동네는 뒤에 뒀어요." in render_summary(data)
+    data["results"][1]["evidence_n"] = 9
+    assert "- 순서:" not in render_summary(data)
+    data["results"][1]["evidence_n"] = 5
+    data["conditions"]["ranking_goal"] = "cost"
+    assert "- 순서:" not in render_summary(data)
+    data["conditions"]["ranking_goal"] = None
+    data["budget_given"] = False
+    assert "- 순서: 계약이 8건 미만인 동네는 뒤에 뒀어요." in render_summary(data)
+    assert "- 순서:" not in "\n".join(summary_parts(data, 3)[1])
+
+
+def test_price_line_mentions_maintenance_fee_only_for_monthly_rent():
+    rent = render_summary(result(wolse=True))
+    lease = render_summary(result())
+    assert "관리비는 이 자료에 없어 월세와 따로 들어요. 지금 나온 매물은 이보다 높을 수 있어요." in rent
+    assert "(갱신 계약 제외). 관리비는" in rent and "(갱신 계약·관리비 제외)" not in rent
+    assert "관리비는 이 자료에 없어" not in lease and "(갱신 계약·관리비 제외)" in lease
+
+
+def test_academy_rank_short_notes_use_the_arrow_form():
+    from homefit.brief import ACADEMY_RANK_SHORT, ACADEMY_RANK_SHORT_REL
+    assert ACADEMY_RANK_SHORT == ("학원 접근성이 중요해서 반경 1km 입시·교과학원이 많은 동네를 앞에 뒀어요"
+                                  "(200곳 이상 → 90곳 이상 → 그 밖). 같은 구간은 통근 순이에요.")
+    assert ACADEMY_RANK_SHORT_REL.format(cut=34) == (
+        "학원 접근성이 중요해서 반경 1km 입시·교과학원이 많은 동네를 앞에 뒀어요"
+        "(200곳 이상 → 90곳 이상 → 34곳 이상 → 그 밖). 같은 구간은 통근 순이에요.")
+
+
+@pytest.mark.parametrize("places", [2, 4])
+def test_summary_with_omitted_and_order_lines_fits_the_limits_in_the_worst_case(places):
+    for wolse in (True, False):
+        data = with_academy(result(many=8, family=True, wolse=wolse), counts=(1234, 476, 120, 89))
+        for item in data["results"]:
+            item["evidence_n"] = 5 if item["fits"] else 0
+        data["results"][0]["evidence_n"] = 20
+        data["omitted"] = [{"dong": "아주긴이름의동네하나", "name": "관악구 아주긴이름의동네하나", "evidence_n": 120, "why": "cost",
+                            "value": 52.4, "budget_given": True},
+                           {"dong": "아주긴이름의동네둘", "name": "관악구 아주긴이름의동네둘", "evidence_n": 95, "why": "cost",
+                            "value": 55.0, "budget_given": True}]
+        if places == 4:
+            four_places(data)
+        text = render_summary(data)
+        assert visible_length(text) <= 2000 and len(text) <= 3200, (wolse, visible_length(text), len(text))
+        assert text.rstrip().splitlines()[-1].startswith("다시 찾기: `")
+        sizes = [len("\n".join([*summary_parts(data, level)[0], *summary_parts(data, level)[1]])) for level in range(6)]
+        assert sizes == sorted(sizes, reverse=True)

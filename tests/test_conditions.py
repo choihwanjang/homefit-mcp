@@ -353,3 +353,73 @@ def test_people_schema_is_a_single_integer_with_a_plain_description():
     assert "함께 가는 사람 수" in props["people"]["description"]
     for word in ("명문", "우수", "등급", "점수", "좋은 학군", "순위"):
         assert word not in props["people"]["description"]
+
+
+# ---- v0.12.0 평 해석: 아파트 평형(공급면적)과 전용면적 ----------------------------------------
+def pyeong_area(household="가족", **kw):
+    c = HomeConditions(workplaces=[{"query": "판교역"}], household=household, **kw)
+    result, assumptions, _ = c.normalized(NOW)
+    return result, assumptions
+
+
+def test_pyeong_type_table_follows_the_supply_area_rule():
+    from homefit.conditions import pyeong_to_m2, pyeong_type_m2
+    table = {18: 45, 20: 50, 21: 53, 22: 55, 24: 59, 25: 59, 28: 70, 30: 75, 33: 84, 38: 95, 40: 100, 45: 113}
+    assert {p: pyeong_type_m2(p) for p in table} == table
+    assert pyeong_to_m2(24) == 79 and pyeong_to_m2(5) == 17   # 3.3 규칙은 그대로
+
+
+def test_family_apartment_pyeong_is_read_as_the_supply_type_and_says_so():
+    result, assumptions = pyeong_area(area_pyeong=[24])
+    assert result.area_m2 == [54, 64] and result.area_pyeong is None
+    line = next(a for a in assumptions if "평형은 보통 전용" in a)
+    assert line == ("아파트 24평형은 보통 전용 59㎡라 전용 54∼64㎡로 찾았어요. "
+                    "전용면적이 79㎡쯤이어야 하면 '전용 74∼84㎡'처럼 범위로 말해 주세요.")
+    assert pyeong_area(area_pyeong=[20, 25])[0].area_m2 == [45, 64]   # 범위는 양 끝을 각각 바꿔 ±5
+    assert pyeong_area("신혼", area_pyeong=[33])[0].area_m2 == [79, 89]
+
+
+def test_small_or_non_apartment_pyeong_keeps_the_times_3_3_rule_without_widening_the_range():
+    # 1인 기본 유형(오피스텔·빌라·다가구)이라 아파트 없음: 값 하나는 지금처럼 ±5㎡, 범위는 넓히지 않는다
+    one, lines = pyeong_area("1인", area_pyeong=[7])
+    assert one.area_m2 == [18, 28] and not any("평형" in a for a in lines)   # 7평 = 23㎡
+    assert pyeong_area("1인", area_pyeong=[6, 8])[0].area_m2 == [20, 26]
+    assert pyeong_area(area_pyeong=[12])[0].area_m2 == [35, 45]                  # 15평 이하는 아파트도 ×3.3 (12평 = 40㎡)
+    assert pyeong_area(area_pyeong=[24], house_types=["오피스텔"])[0].area_m2 == [74, 84]
+    assert pyeong_area(area_pyeong=[24], house_types=["아파트", "오피스텔"])[0].area_m2 == [54, 64]
+    assert pyeong_area(area_pyeong=[24], rooms="투룸")[0].area_m2 == [74, 84]
+
+
+def test_old_style_echo_of_pyeong_times_3_3_is_read_back_only_where_the_supply_type_applies():
+    assert pyeong_area(area_m2=[79])[0].area_m2 == [54, 64]                      # 24평 × 3.3 = 79
+    assert pyeong_area(area_m2=[74, 84])[0].area_m2 == [74, 84]                  # 범위는 그대로
+    assert pyeong_area("1인", area_m2=[79])[0].area_m2 == [74, 84]               # 아파트를 찾지 않으면 그대로
+    assert pyeong_area(area_m2=[59])[0].area_m2 == [54, 64]
+    assert pyeong_area(area_m2=[79], house_types=["오피스텔"])[0].area_m2 == [74, 84]
+
+
+def test_when_both_sizes_come_the_square_meters_win_unless_they_say_the_same_thing():
+    assert pyeong_area(area_m2=[59], area_pyeong=[40])[0].area_m2 == [54, 64]
+    assert pyeong_area(area_m2=[79], area_pyeong=[24])[0].area_m2 == [54, 64]
+
+
+def test_pyeong_reaches_the_map_filter_and_the_given_flag():
+    from homefit.brief import build_given
+    from homefit.links import link_conditions, naver_land_url
+    raw = HomeConditions(workplaces=[{"query": "판교역"}], household="가족", area_pyeong=[24])
+    result, _, _ = raw.normalized(NOW)
+    assert build_given(raw)["area_m2"] is True
+    assert "space=54-64" in naver_land_url(127.0, 37.4, link_conditions(result, raw))
+    plain = HomeConditions(workplaces=[{"query": "판교역"}], household="가족")
+    assert "space=" not in naver_land_url(127.0, 37.4, link_conditions(plain.normalized(NOW)[0], plain))
+
+
+def test_area_pyeong_schema_is_descriptive_and_bounded():
+    from homefit.conditions import HomeConditions as H
+    props = H.model_json_schema()["properties"]
+    assert props["area_pyeong"]["anyOf"][0]["maxItems"] == 2 and "area_pyeong" in props["area_m2"]["description"]
+    assert "3.3을 곱한 값(24평 = 79)" not in props["area_m2"]["description"]
+    with pytest.raises(ValidationError):
+        HomeConditions(workplaces=[{"query": "판교역"}], area_pyeong=[0])
+    with pytest.raises(ValidationError):
+        HomeConditions(workplaces=[{"query": "판교역"}], area_pyeong=[201])

@@ -632,7 +632,7 @@ def test_without_zone_data_runs_exactly_as_before(tmp_path, monkeypatch):
     assert "SC4" not in maps.codes and "elementary" not in result["results"][0]["life"]   # 가까운 학교 방식은 없앴다
     assert "school" not in result["results"][0]["life"] and "## 학교" not in result["report_markdown"]
     assert "학구도" not in result["attribution"] and "학교알리미" not in result["report_markdown"]
-    assert result["rules_version"] == 15
+    assert result["rules_version"] == 16
 
 
 def test_server_info_reports_school_state(tmp_path, monkeypatch):
@@ -641,7 +641,7 @@ def test_server_info_reports_school_state(tmp_path, monkeypatch):
     schools.reset_for_tests()
     monkeypatch.delenv("SCHOOLINFO_API_KEY", raising=False)
     info = server.get_server_info()
-    assert info["version"] == "0.11.0" and info["keys_configured"]["schoolinfo"] is False
+    assert info["version"] == "0.12.0" and info["keys_configured"]["schoolinfo"] is False
     assert info["school_zones"]["loaded"] is False
     standard_db(tmp_path, monkeypatch)
     monkeypatch.setenv("SCHOOLINFO_API_KEY", "x")

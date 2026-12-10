@@ -236,8 +236,28 @@
         }
       ],
       "default": null,
-      "description": "전용면적 ㎡ 목록. 선택. [59]처럼 값 하나면 ±5㎡ 범위, [최소, 최대]면 그 범위. 평은 3.3을 곱한 값(24평 = 79). 비어 있으면 rooms, 함께 살 인원, 가구 순으로 정한 크기",
+      "description": "전용면적 ㎡ 목록. 선택. [59]처럼 값 하나면 ±5㎡ 범위, [최소, 최대]면 그 범위. 평으로 말한 크기는 area_pyeong. 비어 있으면 rooms, 함께 살 인원, 가구 순으로 정한 크기",
       "title": "Area M2"
+    },
+    "area_pyeong": {
+      "anyOf": [
+        {
+          "items": {
+            "maximum": 200,
+            "minimum": 1,
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 1,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "말한 평 수 목록. [24]처럼 값 하나 또는 [최소, 최대]. 아파트를 포함해 찾을 때 16평 이상은 평형(공급면적)으로 읽어 전용면적으로 바꿈(24평형 = 전용 59㎡ 안팎). 15평 이하와 원룸·오피스텔·빌라만 찾을 때는 3.3을 곱한 전용면적",
+      "title": "Area Pyeong"
     },
     "house_types": {
       "anyOf": [

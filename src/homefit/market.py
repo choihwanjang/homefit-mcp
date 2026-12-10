@@ -64,6 +64,13 @@ def restricted_kind(name: str) -> str | None:
 
 
 EVIDENCE_SOLID = 3  # 예산 안 계약이 이만큼 이상이면 '충분'
+EVIDENCE_WIDE = 8   # 예산 안 계약(예산이 없으면 전체 계약)이 이만큼 이상이면 순서에서 앞 묶음. 표본 없이 정한 값이라 실데이터로 확인해 바꾼다.
+
+
+def evidence_band(item: dict) -> int:
+    """순서에서 쓰는 근거 구간. 3개월 예산 안 계약(예산이 없으면 전체 계약)이 EVIDENCE_WIDE건 이상이면 0, 그 밖은 1.
+    '충분(6개월)'은 3개월 계약이 적었던 동네라 늘 1이다. 맞지 않는 동네는 호출하는 쪽이 0으로 둔다."""
+    return 0 if item.get("evidence_n", 0) >= EVIDENCE_WIDE else 1
 
 
 def evidence_tier(count: int) -> str:

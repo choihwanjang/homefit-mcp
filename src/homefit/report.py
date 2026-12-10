@@ -12,7 +12,7 @@ from decimal import Decimal
 
 from . import amenities as amenity_data
 from .conditions import ROOM_HOUSEHOLDS, josa
-from .market import DEPOSIT_STRETCH, DEPOSIT_STRETCH_MIN_MAN, dong_name
+from .market import DEPOSIT_STRETCH, DEPOSIT_STRETCH_MIN_MAN, EVIDENCE_SOLID, EVIDENCE_WIDE, dong_name
 from .school_report import basis_line, school_cell, school_points
 from .units import RANGE_MARK, half_up, move_word, span, time_word
 
@@ -703,6 +703,7 @@ def collect_points(item: dict, cond: dict, station_note: bool = True) -> list[tu
         add(14, "시세", f"이 지역은 {months} 계약 자료를 받지 못해 계약 수가 실제보다 적게 나왔을 수 있어요.",
             f"{months} 자료 누락")
 
+    thin_budget = bool(budget_given and in_budget is not None and EVIDENCE_SOLID <= in_budget < EVIDENCE_WIDE)
     if deals is not None:
         if budget_given and not item.get("budget_match", True) and in_budget is not None:
             if in_budget == 0:
@@ -714,6 +715,10 @@ def collect_points(item: dict, cond: dict, station_note: bool = True) -> list[tu
         elif evidence != "참고" and evidence != "충분(6개월)" and deals < 5:
             add(40, "시세", f"최근 3개월 신규 계약이 {deals:,}건뿐이라 시세가 실제와 다를 수 있어요. "
                             "지금 나온 집의 가격을 네이버 부동산 링크에서 확인하세요.", f"최근 계약 {deals:,}건뿐")
+        elif evidence != "참고" and evidence != "충분(6개월)" and thin_budget:
+            # 계약은 충분하지만 예산 안 계약이 EVIDENCE_WIDE건 미만이라 순서에서 뒤로 가는 동네
+            add(40, "시세", f"최근 3개월 예산 안 계약이 {in_budget:,}건뿐이라 시세가 실제와 다를 수 있어요. "
+                            "지금 나온 집의 가격을 네이버 부동산 링크에서 확인하세요.", f"예산 안 계약 {in_budget:,}건뿐")
         elif budget_given and in_budget is not None and in_budget <= 2 and "evidence" not in item:
             add(45, "시세", f"예산 안 계약은 {deals:,}건 가운데 {in_budget:,}건이에요. 예산에 맞는 집이 드물 수 있어요.")
     capped = price.get("deposit_capped_deals") or 0

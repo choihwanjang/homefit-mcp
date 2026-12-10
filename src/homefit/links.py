@@ -68,7 +68,7 @@ def link_conditions(conditions, raw):
     update = {}
     if getattr(raw, "house_types", None) is None:
         update["house_types"] = None
-    if getattr(raw, "area_m2", None) is None:
+    if getattr(raw, "area_m2", None) is None and getattr(raw, "area_pyeong", None) is None:
         update["area_m2"] = None
     return conditions.model_copy(update=update) if update else conditions
 
