@@ -75,13 +75,14 @@ def test_favor_without_matching_label_falls_back_to_both_with_a_note():
     assert priority_alias("아내 쪽 가깝게") == "favor:아내"
 
 
-def test_four_places_keep_the_three_visited_most_and_say_which_was_dropped():
-    """가족: 부모 직장 2곳 + 학교 + 본가. 4곳이 와도 오류가 아니다."""
+def test_five_places_keep_the_four_visited_most_and_say_which_was_dropped():
+    """가족: 부모 직장 2곳 + 학교 + 본가 + 학원. 5곳이 와도 오류가 아니다."""
     c = cond(workplaces=[{"query": "광화문역", "label": "아빠"}, {"query": "수원역", "label": "본가", "kind": "기타",
                                                                   "days_per_week": 1},
                          {"query": "강남역", "label": "엄마", "days_per_week": 3},
-                         {"query": "서울대학교", "label": "첫째", "kind": "학교", "days_per_week": 5}])
-    assert [w.label for w in c.workplaces] == ["아빠", "엄마", "첫째"]
+                         {"query": "서울대학교", "label": "첫째", "kind": "학교", "days_per_week": 5},
+                         {"query": "대치동", "label": "학원", "kind": "기타", "days_per_week": 2}])
+    assert [w.label for w in c.workplaces] == ["아빠", "엄마", "첫째", "학원"]
     assert any("뺀 장소: 수원역" in note for note in c.normalized(NOW)[1])
 
 
@@ -155,3 +156,26 @@ def test_lenient_notes_survive_copies_and_do_not_appear_for_clean_input():
     clean = cond(workplaces=[{"query": "강남역", "max_min": 40, "arrive_by": "09:00"}], area_m2=[20, 30],
                  deposit_max_man=3000, arrival_date="2026-12-07", household="1인", house_types=["아파트"])
     assert clean.normalized(NOW)[1] == []
+
+
+@pytest.mark.parametrize("given,expected", [
+    ("룸메이트 2명", "셰어"), ("친구 둘", "셰어"), ("친구와 같이 살아요", "셰어"), ("셰어하우스", "셰어"), ("부부", "신혼"),
+    ("여자친구와 동거", "신혼"), ("셰어", "셰어"),
+])
+def test_household_alias_share(given, expected):
+    assert cond(household=given).household == expected
+
+
+@pytest.mark.parametrize("given,expected", [
+    ("3명", 3), ("3인", 3), ("셋", 3), ("둘", 2), ("혼자", 1), (4, 4), (12, 8), ("많이", None), ("", None), (0, None),
+])
+def test_occupants_are_read_leniently(given, expected):
+    assert cond(occupants=given).occupants == expected
+
+
+@pytest.mark.parametrize("given,expected", [
+    ("1룸", "원룸"), ("1.5룸", "원룸"), ("원룸", "원룸"), ("방2", "투룸"), ("2룸", "투룸"), ("투룸", "투룸"),
+    ("방3", "쓰리룸"), ("3룸", "쓰리룸"), ("쓰리룸", "쓰리룸"), ("포룸", "쓰리룸"), ("넓은 집", None),
+])
+def test_rooms_are_read_leniently(given, expected):
+    assert cond(rooms=given).rooms == expected

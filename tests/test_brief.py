@@ -3,7 +3,7 @@ import json
 import re
 
 import pytest
-from test_report import _item, _result
+from test_report import _item, _place, _result
 
 from homefit import server
 from homefit.brief import (
@@ -38,6 +38,21 @@ def result(monkeypatch=None, family=False, many=0, wolse=False):
         data["results"][-1]["budget_match"] = False
     attach_burden(data, None)
     return data
+
+
+def four_places(data):
+    """장소 4곳 최악: 셋이 함께 다니는 학교(긴 호칭)와 셋의 직장. 동네마다 통근은 장소 4곳 값이다."""
+    names = ("나+상욱+환", "나", "상욱", "환")
+    queries = ("건국대학교", "강남역", "군자역", "구의역")
+    data["conditions"]["workplaces"] = [
+        {**_place(label, query), "kind": "학교" if index == 0 else "직장", "days_per_week": 3,
+         "people": 3 if index == 0 else None, "max_min": 60} for index, (label, query) in enumerate(zip(names, queries, strict=True))]
+    data["given"]["places"] = [{"label": True, "arrive_by": False, "max_min": False, "days_per_week": True,
+                                "people": index == 0} for index in range(4)]
+    for index, item in enumerate(data["results"]):
+        item["commute"] = {label: 30 + index + step for step, label in enumerate(names)}
+    return data
+
 
 
 def test_focus_by_rank_and_by_name():
@@ -82,8 +97,11 @@ def test_detail_fits_limit(monkeypatch):
     assert "- 통근:" in text and "- 시세:" in text and "- 확인할 점" in text
 
 
-def test_summary_fits_limit_in_worst_case(monkeypatch):
+@pytest.mark.parametrize("places", [2, 4])
+def test_summary_fits_limit_in_worst_case(monkeypatch, places):
     data = result(many=8, family=True)
+    if places == 4:
+        four_places(data)
     text = render_summary(data)
     assert visible_length(text) <= 2000 and len(text) <= 3200, (visible_length(text), len(text))
     assert text.rstrip().splitlines()[-1].startswith("다시 찾기: `")
@@ -370,9 +388,12 @@ def test_academy_note_shrinks_by_level_and_has_no_rank_words():
         assert word not in text
 
 
-def test_summary_with_academy_fits_limit_in_worst_case():
+@pytest.mark.parametrize("places", [2, 4])
+def test_summary_with_academy_fits_limit_in_worst_case(places):
     for family in (True, False):
         data = with_academy(result(many=8, family=family, wolse=True), counts=(1234, 476, 120, 89))
+        if places == 4:
+            four_places(data)
         text = render_summary(data)
         assert visible_length(text) <= 2000 and len(text) <= 3200, (family, visible_length(text), len(text))
         assert text.rstrip().splitlines()[-1].startswith("다시 찾기: `")
@@ -488,10 +509,13 @@ def test_resume_line_and_given_carry_the_amenities():
     assert "가까이" not in resume_line(data["conditions"], data["given"])
 
 
-def test_summary_with_amenities_fits_limit_in_worst_case_and_shrinks_monotonically():
+@pytest.mark.parametrize("places", [2, 4])
+def test_summary_with_amenities_fits_limit_in_worst_case_and_shrinks_monotonically(places):
     from homefit.brief import ACADEMY_RANK_NOTE
     for family in (True, False):
         data = with_academy(result(many=8, family=family, wolse=True), counts=(1234, 476, 120, 89))
+        if places == 4:
+            four_places(data)
         with_shops(data, household="가족" if family else "1인", amenities=["편의점", "빨래방", "마트"])
         data["assumptions"] = [ACADEMY_RANK_NOTE]
         data["academy_rank"] = {"relative_min": 34}
@@ -704,3 +728,73 @@ def test_partial_and_diagnostic_texts_have_no_school_grading_words_keys_or_urls(
     small = with_academy(result())   # 짧은 요약은 줄이지 않아 코드가 그대로 보인다(긴 요약은 2단계부터 코드를 뺀다)
     small["assumptions"], small["academy_rank"] = partial_data(True, "skipped")["assumptions"], SKIPPED_RANK
     assert "(진단 코드: PUBLIC_HTTP_ERROR:429)" in render_summary(small)
+
+
+# ---- v0.10.0 셰어·방 구성 문구, 다시 찾기 중복 -----------------------------------------
+def test_resume_line_does_not_repeat_label_equal_to_query():
+    raw = HomeConditions.model_validate({"workplaces": [
+        {"query": "건국대학교", "label": "건국대학교", "kind": "학교", "days_per_week": 5},
+        {"query": "구의", "label": "구의", "days_per_week": 1}]})
+    line = resume_line(raw.normalized()[0].model_dump(), build_given(raw))
+    assert line.startswith("건국대학교 (학교) 주 5회, 구의 주 1회"), line
+    assert "건국대학교 건국대학교" not in line and "구의 구의" not in line
+    # 장소 이름 앞부분을 호칭으로 쓴 경우(구의·직장)도 이름이 두 번 나오지 않는다
+    data = result()
+    place = data["conditions"]["workplaces"][0]
+    place["label"], place["query"] = "판교역·직장", "판교역"
+    assert resume_line(data["conditions"], {"places": [{"label": True}, {}]}).count("판교역") == 1
+
+
+def test_resume_line_shows_given_share_values_only():
+    raw = HomeConditions.model_validate({"workplaces": [{"query": "강남역"}], "household": "셰어", "occupants": 3,
+                                         "rooms": "투룸", "deal": "월세", "deposit_max_man": 1000})
+    given = build_given(raw)
+    line = resume_line(raw.normalized()[0].model_dump(), given)
+    assert "3명이 함께" in line and "투룸" in line and "친구·룸메이트" not in line
+    bare = HomeConditions.model_validate({"workplaces": [{"query": "강남역"}], "household": "셰어"})
+    assert "친구·룸메이트와 함께" in resume_line(bare.normalized()[0].model_dump(), build_given(bare))
+    inferred = HomeConditions.model_validate({"workplaces": [{"query": "강남역"}], "occupants": 3})
+    inferred_line = resume_line(inferred.normalized()[0].model_dump(), build_given(inferred))
+    assert "3명이 함께" in inferred_line
+
+
+def test_share_basis_sentence_and_smaller_area_range_match():
+    from homefit.brief import assumed_pieces, assumed_sentences
+    raw = HomeConditions.model_validate({"workplaces": [{"query": "강남역"}, {"query": "판교역", "label": "상욱"},
+                                                         {"query": "수원역", "label": "나"}],
+                                         "household": "셰어", "occupants": 4})
+    cond, notes, _ = raw.normalized()
+    given = build_given(raw)
+    dumped = cond.model_dump()
+    pieces = " ".join(assumed_pieces(dumped, given))
+    sentences = " ".join(assumed_sentences(dumped, given))
+    assert "같이 살 사람이 4명이라 투룸·쓰리룸 크기(전용 50∼85㎡)로 찾았어요" in pieces
+    assert "같이 살 사람이 4명이라 투룸·쓰리룸 크기(전용 50∼85㎡)로 찾았어요" in sentences and ".." not in sentences
+    assert any("같이 살 사람이 4명이라" in line for line in notes)
+    unknown = HomeConditions.model_validate({"workplaces": [{"query": "강남역"}], "household": "셰어"})
+    assert "함께 살 인원을 몰라 원룸 크기(전용 15∼40㎡)로 찾았어요" in " ".join(
+        assumed_pieces(unknown.normalized()[0].model_dump(), build_given(unknown)))
+    # '크기를 … 줄이면'의 범위는 한 칸 아래 크기대다
+    from homefit.tradeoffs import smaller_area
+    assert smaller_area(cond) == [40, 70]
+
+
+def test_resume_line_carries_the_riders_and_four_place_head_has_no_repeated_names():
+    cond = HomeConditions(workplaces=[{"query": "건국대학교", "label": "나·상욱·환", "kind": "학교", "days_per_week": 3, "people": 3},
+                                      {"query": "강남역", "label": "나", "days_per_week": 3}])
+    given = build_given(cond)
+    assert given["places"][0]["people"] is True and given["places"][1]["people"] is False
+    data = result()
+    four_places(data)
+    line = resume_line(data["conditions"], data["given"])
+    assert "나+상욱+환 건국대학교 (학교) 3명 주 3회" in line and "나 강남역 주 3회" in line
+    assert "3명" not in resume_line({**data["conditions"], "workplaces": [{**w, "people": None}
+                                                                          for w in data["conditions"]["workplaces"]]},
+                                    {**data["given"], "places": [{**p, "people": False} for p in data["given"]["places"]]})
+    head = next(line for line in render_summary(data).splitlines() if line.startswith("| 동네"))
+    names = re.search(r"이동\((.*?)\)", head)[1].split("·")
+    assert names == ["나+상욱+환", "나", "상욱", "환"] and len(set(names)) == len(names)
+    only_count = {**data["conditions"]["workplaces"][0], "days_per_week": None}
+    assert resume_line({**data["conditions"], "workplaces": [only_count]},
+                       {**data["given"], "places": [{**data["given"]["places"][0], "days_per_week": False}]}
+                       ).startswith("나+상욱+환 건국대학교 (학교) 3명")

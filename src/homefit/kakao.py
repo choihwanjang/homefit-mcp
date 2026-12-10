@@ -141,6 +141,19 @@ class KakaoMaps:
         data, at = await self.get("/v2/local/search/keyword.json", params)
         return [self.place(d) for d in data.get("documents", [])], at
 
+    async def station(self, name: str) -> list[ResolvedLocation]:
+        """'군자' → 지하철역 '군자역'. 카카오의 지하철역 분류(SW8)로 찾고, '군자역 5호선'처럼 노선이 붙은 이름은
+        노선을 떼어 '<이름>역'과 정확히 같은 문서만 돌려준다. 없으면 빈 목록."""
+        target = f"{name}역"
+        data, _ = await self.get("/v2/local/search/keyword.json",
+                                 {"query": target, "category_group_code": "SW8", "size": 5})
+        found = []
+        for document in data.get("documents", []):
+            title = re.sub(r"\s+\S*(?:호선|선)$", "", str(document.get("place_name") or "").strip())
+            if title.replace(" ", "") == target:
+                found.append(self.place(document).model_copy(update={"name": title}))
+        return found
+
     async def resolve(self, location: Location) -> ResolvedLocation:
         if location.longitude is not None:
             return ResolvedLocation(

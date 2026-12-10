@@ -577,3 +577,24 @@ async def test_stores_calls_are_paced_and_a_429_blocks_the_rest(monkeypatch):
     except MapError as error:
         assert error.details.get("http_status") == 429
     assert len(seen) == 3   # 막힌 동안은 보내지도 않는다
+
+
+# ---- v0.10.0 카카오 역 검색 ------------------------------------------------------------
+async def test_kakao_station_strips_line_tail_and_keeps_exact_station_names_only():
+    from homefit.kakao import KakaoMaps
+    seen = []
+
+    def handler(request):
+        seen.append(dict(request.url.params))
+        docs = [{"place_name": "군자역 5호선", "x": "127.0795", "y": "37.5571", "address_name": "서울 광진구"},
+                {"place_name": "군자역 7호선", "x": "127.0797", "y": "37.5572", "address_name": "서울 광진구"},
+                {"place_name": "군자역 신분당선", "x": "127.08", "y": "37.557", "address_name": "서울 광진구"},
+                {"place_name": "군자역 1번 출구", "x": "127.0", "y": "37.5", "address_name": "서울"},
+                {"place_name": "군자역사거리", "x": "127.0", "y": "37.5", "address_name": "서울"}]
+        return httpx.Response(200, json={"documents": docs})
+
+    async with KakaoMaps("k", transport=httpx.MockTransport(handler)) as maps:
+        found = await maps.station("군자")
+        again = await maps.station("군자")
+    assert [p.name for p in found] == ["군자역", "군자역", "군자역"] and again == found
+    assert seen == [{"query": "군자역", "category_group_code": "SW8", "size": "5"}]   # 두 번째는 캐시

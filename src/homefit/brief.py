@@ -14,7 +14,7 @@ import re
 from datetime import date
 
 from . import amenities as amenity_data
-from .conditions import PREFERENCE_NOTES, josa
+from .conditions import PREFERENCE_NOTES, ROOM_HOUSEHOLDS, area_reason, josa
 from .market import rent_extra_for, rent_per_1000_man
 from .report import (
     DEAL_ENDED_NOTE,
@@ -88,11 +88,13 @@ def build_given(raw) -> dict:
     """정규화 전 조건(HomeConditions)에서 사용자가 직접 준 값을 표시한다."""
     family = raw.family
     return {"household": raw.household is not None or bool(family and (family.kids or family.stage)),
+            "occupants": raw.occupants is not None, "rooms": raw.rooms is not None,
             "area_m2": raw.area_m2 is not None, "house_types": raw.house_types is not None,
             "top_k": "top_k" in raw.model_fields_set and raw.top_k != 5,
             "region_queries": raw.region_queries is not None, "school_focus": bool(raw.school_focus), "amenities": bool(raw.amenities),
             "places": [{"label": not is_auto_label(w), "arrive_by": w.arrive_by is not None,
-                        "max_min": w.max_min is not None, "days_per_week": w.days_per_week is not None}
+                        "max_min": w.max_min is not None, "days_per_week": w.days_per_week is not None,
+                        "people": w.people is not None}
                        for w in raw.workplaces]}
 
 
@@ -109,25 +111,34 @@ def build_notes(raw, place_notes: list[str], plan_notes: list[str], priority: st
 
 def place_text(place: dict, flags: dict) -> str:
     parts = [place["query"]]
-    if flags.get("label") and place.get("label"):
-        parts.insert(0, place["label"])
+    label = place.get("label") or ""
+    # 호칭이 장소 이름과 같으면(구의 → 구의) 이름이 두 번 나오지 않게 뺀다.
+    if flags.get("label") and label and label.split("·")[0].replace(" ", "") != place["query"].replace(" ", ""):
+        parts.insert(0, label)
     if (place.get("kind") or "직장") != "직장":
         parts.append(f"({place['kind']})")
     if flags.get("arrive_by") and place.get("arrive_by"):
         parts.append(f"{place['arrive_by']} 도착")
     if flags.get("max_min") and place.get("max_min") is not None:
         parts.append(f"{place['max_min']}분 이내")
-    if flags.get("days_per_week") and place.get("days_per_week"):
-        parts.append(f"주 {place['days_per_week']}회")
+    people = place.get("people") if flags.get("people") else None
+    days = place.get("days_per_week") if flags.get("days_per_week") else None
+    if people and people >= 2:
+        parts.append(f"{people}명 주 {days}회" if days else f"{people}명")
+    elif days:
+        parts.append(f"주 {days}회")
     if place.get("leave_time"):
         parts.append(f"끝나는 시각 {place['leave_time']}")
     return " ".join(parts)
 
 
-def household_text(cond: dict) -> str | None:
+def household_text(cond: dict, given: dict | None = None) -> str | None:
     household = cond.get("household")
     if household == "1인":
         return "1인"
+    if household == "셰어":
+        count = cond.get("occupants")
+        return f"{count}명이 함께" if count and (given is None or given.get("occupants")) else "친구·룸메이트와 함께"
     if household == "신혼":
         return "신혼부부"
     if household == "가족":
@@ -154,8 +165,12 @@ def resume_line(cond: dict, given: dict) -> str:
     flags = given.get("places") or []
     places = [place_text(place, flags[i] if i < len(flags) else {}) for i, place in enumerate(cond["workplaces"])]
     parts = [", ".join(places)]
-    if given.get("household") and household_text(cond):
-        parts.append(household_text(cond))
+    if given.get("household") and household_text(cond, given):
+        parts.append(household_text(cond, given))
+    elif given.get("occupants") and cond.get("occupants"):
+        parts.append(f"{cond['occupants']}명이 함께")
+    if given.get("rooms") and cond.get("rooms"):
+        parts.append(cond["rooms"])
     parts.append(budget_resume(cond))
     if given.get("house_types") and cond.get("house_types"):
         parts.append("·".join(cond["house_types"]))
@@ -396,7 +411,7 @@ def default_amenities(cond: dict, life: dict) -> list[str]:
     """말하지 않았을 때 가구에 맞게 기본으로 보여 줄 시설. 조회된 것만 쓴다."""
     household = cond.get("household")
     # 아이 시설은 아이가 있는 가족에게만 기본으로 보인다(신혼의 아이 주의를 숨기는 규칙과 같은 기준). 신혼은 말했을 때만.
-    names = ["편의점", "빨래방"] if household == "1인" else ["어린이집", "소아과"] if household == "가족" else []
+    names = ["편의점", "빨래방"] if household in ROOM_HOUSEHOLDS else ["어린이집", "소아과"] if household == "가족" else []
     return [name for name in names if amenity_count(life, name) is not None]
 
 
@@ -516,7 +531,7 @@ def same_line_piece(item: dict, result: dict) -> str | None:
 
 
 def commute_main(item: dict, cond: dict) -> float | None:
-    """통근 순위값(home_search.rank_main과 같은 규칙). both는 가장 오래 걸리는 곳의 분."""
+    """통근 순위값. both는 가장 오래 걸리는 곳의 분이다(home_search.rank_main은 여기에 주 횟수 평균을 반씩 섞는다)."""
     places = cond["workplaces"]
     hard = [p for p in places if p.get("hard_limit") is not False] or places
     times = [item["commute"][p["label"]] for p in hard if p["label"] in (item.get("commute") or {})]
@@ -792,17 +807,29 @@ def basis_text(result: dict) -> str:
     return "기준: " + " · ".join(pieces)
 
 
+def size_reason(cond: dict, given: dict) -> str | None:
+    """방 구성이나 함께 사는 인원으로 크기를 정했을 때의 이유 한 문장(끝 마침표 없음). 그 밖에는 None."""
+    household = cond.get("household")
+    if given.get("area_m2") or not cond.get("area_m2") or not (cond.get("rooms") or household == "셰어"):
+        return None
+    said = cond.get("occupants") if given.get("occupants") else None   # 서버가 채운 인원은 크기에 쓰지 않았다
+    return area_reason(household, said, cond.get("rooms"), cond["area_m2"]).rstrip(".")
+
+
 def assumed_pieces(cond: dict, given: dict) -> list[str]:
     """사용자가 정하지 않아 서버가 가정한 값. 준 값은 쓰지 않는다. 가정이 하나라도 있으면 '(말하면 바꿔요)'를 붙인다."""
     out = []
     core = []
     if not given.get("house_types") and cond.get("house_types"):
         core.append(", ".join(cond["house_types"]))
-    if not given.get("area_m2") and cond.get("area_m2"):
+    reason = size_reason(cond, given)
+    if not given.get("area_m2") and cond.get("area_m2") and not reason:
         low, high = cond["area_m2"]
         core.append(f"전용 {span(f'{low:g}', f'{high:g}')}㎡")
     if core:
         out.append(", ".join(core) + "로 가정")
+    if reason:
+        out.append(reason)
     flags = given.get("places") or []
     hide = hides_label(cond)
     for i, place in enumerate(cond["workplaces"]):
@@ -862,11 +889,14 @@ def assumed_sentences(cond: dict, given: dict) -> list[str]:
     core = []
     if not given.get("house_types") and cond.get("house_types"):
         core.append("·".join(cond["house_types"]))
-    if not given.get("area_m2") and cond.get("area_m2"):
+    reason = size_reason(cond, given)
+    if not given.get("area_m2") and cond.get("area_m2") and not reason:
         low, high = cond["area_m2"]
         core.append(f"전용 {span(f'{low:g}', f'{high:g}')}㎡")
     if core:
         out.append(f"{', '.join(core)}로 봤어요")
+    if reason:
+        out.append(reason)
     flags = given.get("places") or []
     per_place = []
     for i, place in enumerate(cond["workplaces"]):

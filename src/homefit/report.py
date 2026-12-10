@@ -11,7 +11,7 @@ from datetime import date
 from decimal import Decimal
 
 from . import amenities as amenity_data
-from .conditions import josa
+from .conditions import ROOM_HOUSEHOLDS, josa
 from .market import DEPOSIT_STRETCH, DEPOSIT_STRETCH_MIN_MAN, dong_name
 from .school_report import basis_line, school_cell, school_points
 from .units import RANGE_MARK, half_up, move_word, span, time_word
@@ -354,17 +354,19 @@ def what_if_lines(changes: list[dict]) -> list[str]:
     return lines
 
 
-HOUSEHOLD_TEXT = {"1인": "1인", "신혼": "신혼·예비부부", "가족": "자녀 있는 가족"}
+HOUSEHOLD_TEXT = {"1인": "1인", "신혼": "신혼·예비부부", "가족": "자녀 있는 가족", "셰어": "친구·룸메이트와 함께"}
 PRIORITY_TEXT = {"both": "모두 상한 안", "fair": "서로 비슷하게"}
 
 
 def input_form(cond: dict) -> str:
     """이번 실행에 쓴 값(가정 포함)을 한 줄에 한 항목씩 채운 입력 양식. 빈 칸은 ○.
     코드 울타리 안이라 범위는 자판 물결표(~) 그대로 쓴다(울타리 안은 취소선이 걸리지 않고 고치기 쉽다)."""
-    lines = [f"가구: {HOUSEHOLD_TEXT.get(cond.get('household'), '○ (1인 / 신혼·예비부부 / 자녀 있는 가족)')}"]
+    lines = [f"가구: {HOUSEHOLD_TEXT.get(cond.get('household'), '○ (1인 / 신혼·예비부부 / 자녀 있는 가족 / 친구·룸메이트)')}"]
     if cond.get("household") == "가족":
         stage = (cond.get("family") or {}).get("stage")
         lines.append(f"아이 시기: {stage or '○ (영유아 / 초등 / 중고등)'}")
+    if cond.get("household") == "셰어":
+        lines.append(f"함께 살 인원: {cond.get('occupants') or '○'}")
     for index, place in enumerate(cond["workplaces"], 1):
         kind = place.get("kind") or "직장"
         # 서버가 붙인 '직장1' 같은 이름은 사람이 쓴 호칭이 아니므로 빈 칸으로 둔다.
@@ -378,6 +380,7 @@ def input_form(cond: dict) -> str:
                   f"  누가: {'○ (예: 남편, 아내, 나)' if auto_label else place['label']}",
                   f"  종류: {kind}",
                   f"  주 몇 회: {place.get('days_per_week') or 5}",
+                  *([f"  함께 가는 인원: {place['people']}"] if (place.get("people") or 1) >= 2 else []),
                   f"  도착 시각: {place.get('arrive_by') or '08:30'}",
                   f"  끝나는 시각: {place.get('leave_time') or '○ (선택, 예: 22:00)'}",
                   f"  최대 {word}: {limit}"]
@@ -539,13 +542,24 @@ JEONSE_GUARD = "계약 전에 등기부등본(근저당·압류)과 전세보증
 GUARD_TYPES = {"연립다세대", "단독다가구", "오피스텔"}
 
 
+def place_trips(place: dict) -> int:
+    """한 곳의 주간 이동 수(인원 × 주 횟수)."""
+    return (place.get("days_per_week") or 5) * (place.get("people") or 1)
+
+
+def freq_text(place: dict) -> str:
+    """'주 3회', 여럿이 함께 가면 '3명 주 3회'."""
+    days, people = place.get("days_per_week") or 5, place.get("people") or 1
+    return f"{people}명 주 {days}회" if people >= 2 else f"주 {days}회"
+
+
 def main_place(cond: dict) -> dict | None:
     """통근 판정에 쓰는 장소 가운데 주 횟수가 가장 많은 곳(같으면 앞). 장소가 없으면 None."""
     places = cond.get("workplaces") or []
     hard = [p for p in places if p.get("hard_limit") is not False] or places
     best = None
     for place in hard:
-        if best is None or (place.get("days_per_week") or 5) > (best.get("days_per_week") or 5):
+        if best is None or place_trips(place) > place_trips(best):
             best = place
     return best
 
@@ -594,7 +608,7 @@ def collect_points(item: dict, cond: dict, station_note: bool = True) -> list[tu
     price, life = item.get("price") or {}, item.get("life") or {}
     deals, in_budget = price.get("new_deals"), price.get("budget_matching_deals")
     budget_given = cond.get("deposit_max_man") is not None or cond.get("rent_max_man") is not None
-    solo = cond.get("household") == "1인"
+    solo = cond.get("household") in ROOM_HOUSEHOLDS
 
     for place in cond.get("workplaces") or []:
         label, limit_min = place["label"], place.get("max_min")
@@ -603,8 +617,7 @@ def collect_points(item: dict, cond: dict, station_note: bool = True) -> list[tu
             continue
         word = move_word(place)
         if place.get("hard_limit") is False:
-            days = place.get("days_per_week") or 5
-            add(60, "통근", f"{label}(주 {days}회)까지는 {commute_text(item, label)} 걸려요. "
+            add(60, "통근", f"{label}({freq_text(place)})까지는 {commute_text(item, label)} 걸려요. "
                             "상한 없이 참고로만 비교한 값이니 괜찮은 시간인지 확인하세요.")
             continue
         if limit_min is None:

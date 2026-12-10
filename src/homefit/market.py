@@ -4,7 +4,7 @@ import re
 from collections import defaultdict
 from statistics import median, quantiles
 
-from .conditions import HomeConditions, parse_money
+from .conditions import SHARE_DETACHED_MAX_M2, HomeConditions, parse_money
 from .public_data import RENT_SERVICES
 
 # ---------------------------------------------------------------------------
@@ -244,8 +244,13 @@ def spread(values: list[float]) -> tuple[float, float]:
 
 
 def excludes_detached(conditions: HomeConditions) -> bool:
-    """신혼·가족은 방 크기를 알아야 하므로 면적 없는 단독·다가구 계약을 예산 판단에서 뺀다(1인은 포함)."""
-    return getattr(conditions, "household", None) in ("신혼", "가족")
+    """신혼·가족은 방 크기를 알아야 하므로 면적 없는 단독·다가구 계약을 예산 판단에서 뺀다(1인은 포함).
+    셰어는 크기가 원룸대(40㎡ 이하)면 포함하고, 투룸·쓰리룸대면 뺀다."""
+    household = getattr(conditions, "household", None)
+    if household == "셰어":
+        area = getattr(conditions, "area_m2", None)
+        return bool(area) and area[1] > SHARE_DETACHED_MAX_M2
+    return household in ("신혼", "가족")
 
 
 def split_deals(items: list[dict], conditions: HomeConditions):

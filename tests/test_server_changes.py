@@ -275,6 +275,13 @@ def test_check_points_commute_range_past_the_limit_and_reference_only_place():
     assert soft[0] == "본가(주 1회)까지는 88분 걸려요. 상한 없이 참고로만 비교한 값이니 괜찮은 시간인지 확인하세요."
 
 
+def test_reference_only_place_with_riders_shows_the_headcount():
+    cond = who()
+    cond["workplaces"].append({"label": "본가", "max_min": None, "hard_limit": False, "days_per_week": 1, "people": 2})
+    soft = check_points(dong(commute={"나": 30.0, "본가": 88.3}), cond)
+    assert soft[0].startswith("본가(2명 주 1회)까지는 88분 걸려요.")
+
+
 def test_check_points_pediatrics_and_school_for_households_with_children():
     life = {"pediatrics_map": {"status": "verified", "count_far": 9, "count_near": 0, "near_m": 1000, "far_m": 2000,
                                "nearest_m": 1166},

@@ -28,7 +28,7 @@ from . import cache as cache_module
 from .brief import pick_item, render_detail, unknown_focus_text
 from .cache import MemoryCache, PublicCache
 from .conditions import HomeConditions, explain_errors, is_blank, usable_places
-from .google_routes import GoogleRoutes
+from .google_routes import GoogleRoutes, route_budget
 from .home_search import RULES_VERSION, search
 from .kakao import MapError
 from .local import KakaoLocal
@@ -44,7 +44,7 @@ for logger_name in ("httpx", "httpcore", "httpx2", "httpcore2"):
     logging.getLogger(logger_name).setLevel(logging.WARNING)
 log = logging.getLogger("homefit")
 
-VERSION = "0.9.1"
+VERSION = "0.11.0"
 INSTRUCTIONS = (
     "출퇴근·통학 조건과 전월세 예산으로 살 만한 동네(법정동)를 추천하는 서버입니다. "
     "국토교통부 최근 3개월 신규 전월세 계약, 도착 시각 기준 대중교통 시간, 생활·교육 인프라를 묶어 동네 순위와 보고서(report_markdown)를 만듭니다. "
@@ -252,7 +252,8 @@ async def _run_search(conditions: HomeConditions) -> dict[str, Any]:
             maps = await stack.enter_async_context(KakaoLocal(os.getenv("KAKAO_REST_API_KEY", ""), max_calls=600,
                                                               shared_cache=KAKAO_CACHE))
             routes = await stack.enter_async_context(GoogleRoutes(
-                os.getenv("GOOGLE_PLACES_API_KEY") or os.getenv("GOOGLE_MAPS_API_KEY", ""), cache=ROUTE_CACHE))
+                os.getenv("GOOGLE_PLACES_API_KEY") or os.getenv("GOOGLE_MAPS_API_KEY", ""), cache=ROUTE_CACHE,
+                max_elements=route_budget(len(conditions.workplaces))))
             cache = PublicCache(Path(os.getenv("HOMEFIT_CACHE_PATH", str(PROJECT_DIR / ".cache" / "public.sqlite3"))))
             # 1인가구는 주택 유형 3종 × 시군구 8곳 × 3개월 = 72회가 기본이고 1,000건이 넘는 응답은 쪽마다 1회씩 더 든다.
             public = await stack.enter_async_context(PublicData(os.getenv("DATA_GO_KR_SERVICE_KEY", ""), cache,
@@ -420,7 +421,7 @@ async def agent_text(raw: Any, focus: Any = None) -> str:
 
 
 async def search_homes(conditions: Any = None, focus: Any = None) -> CallToolResult:
-    """자주 가는 곳 1곳에서 3곳(직장·학교·기타), 가구 유형, 전월세 예산으로 살 만한 동네(법정동)를 추천합니다.
+    """자주 가는 곳 1곳에서 4곳(직장·학교·기타), 가구 유형·함께 살 인원, 전월세 예산으로 살 만한 동네(법정동)를 추천합니다.
 
     최근 완료 3개월의 같은 크기 신규 전월세 계약을 동네별로 묶어 시세(중앙값·범위·계약 수)를 내고,
     동네 대표 단지 위치에서 도착 시각 기준 대중교통 통근과 가구 유형에 맞는 생활·교육 인프라를 확인합니다.

@@ -17,10 +17,45 @@ KST = timezone(timedelta(hours=9))
 AREA_SPREAD_M2 = 5.0
 # 크기를 말하지 않으면 가구 유형으로 정한다. 크기가 섞이면 동네 시세 평균이 의미가 없어진다.
 DEFAULT_AREA = {"1인": [15, 40], "신혼": [54, 64], "가족": [79, 89]}
+HOUSEHOLDS = ("1인", "신혼", "가족", "셰어")
+ROOM_HOUSEHOLDS = ("1인", "셰어")   # 원룸·투룸 크기를 보는 가구(교육 시설은 확인하지 않는다)
+ROOM_AREA = {"원룸": [15, 40], "투룸": [30, 50], "쓰리룸": [45, 70]}   # 방 구성을 말했을 때의 크기
+SHARE_DETACHED_MAX_M2 = 40   # 셰어가 이 크기를 넘으면 면적 없는 단독·다가구를 예산 판단에서 뺀다
+SHARE_AREA = ((2, [30, 50]), (3, [40, 70]), (4, [50, 85]))   # 셰어: 함께 사는 인원이 이만큼 이상이면 그 크기
+
+
+def default_area(household: str, occupants: int | None = None, rooms: str | None = None) -> list[int]:
+    """크기를 말하지 않았을 때의 전용면적. 방 구성 > 가구·함께 사는 인원 순으로 정한다."""
+    if rooms in ROOM_AREA:
+        return list(ROOM_AREA[rooms])
+    if household == "셰어":
+        area = [15, 40]
+        for people, size in SHARE_AREA:
+            if occupants and occupants >= people:
+                area = size
+        return list(area)
+    return list(DEFAULT_AREA[household])
+
+
+def area_reason(household: str, occupants: int | None, rooms: str | None, area) -> str:
+    """크기를 말하지 않아 서버가 정한 이유 한 문장. 가정 줄과 요약의 기준 줄이 같이 쓴다."""
+    size = span(f"{area[0]:g}", f"{area[1]:g}")
+    if rooms:
+        text = f"{rooms}이라고 하셔서 전용 {size}㎡로 찾았어요"
+        if household == "셰어" and rooms == "원룸" and occupants and occupants >= 3:
+            text += f". {occupants}명이 살 투룸·쓰리룸도 보려면 말해 주세요."
+        return text
+    if household == "셰어":
+        if occupants:
+            kind = "원룸" if area[1] <= 40 else "투룸·쓰리룸"
+            return f"같이 살 사람이 {occupants}명이라 {kind} 크기(전용 {size}㎡)로 찾았어요"
+        return (f"함께 살 인원을 몰라 원룸 크기(전용 {size}㎡)로 찾았어요. "
+                "인원이나 투룸·쓰리룸을 말하면 그 크기로 찾아요")
+    return f"{household} 가구 기준으로 전용면적 {size}㎡를 찾았습니다."
 HouseType = Literal["아파트", "오피스텔", "연립다세대", "단독다가구"]
 HOUSE_TYPES = ("아파트", "오피스텔", "연립다세대", "단독다가구")
 ROOM_TYPES = ["오피스텔", "연립다세대", "단독다가구"]  # 원룸·투룸이라고만 하면 이 셋을 본다
-# 신혼·가족이 유형을 말하지 않았을 때. 아파트만 보면 월세·낮은 보증금 예산에서 외곽 동네만 남아(판교역 40분, 월세 3,000/100 →
+# 신혼·가족(셰어·1인이 아닌 가구)이 유형을 말하지 않았을 때. 아파트만 보면 월세·낮은 보증금 예산에서 외곽 동네만 남아(판교역 40분, 월세 3,000/100 →
 # 1위 30분대 광주시) 빌라·오피스텔도 넣는다. 단독다가구는 면적 자료가 없어 신혼·가족 예산 판단에 쓸 수 없으므로 뺀다.
 FAMILY_TYPES = ["아파트", "오피스텔", "연립다세대"]
 
@@ -31,7 +66,8 @@ PREFERENCE_NOTES = {
 }
 
 SOFT_DAYS = 2  # 주 2회 이하로 가는 곳은 상한을 따로 주지 않으면 탈락시키지 않고 시간만 비교한다.
-MAX_PLACES = 3
+MAX_PLACES = 4
+MAX_PEOPLE = 8
 
 # ---------------------------------------------------------------------------
 # 너그럽게 읽기
@@ -167,17 +203,125 @@ def parse_date(value):
         return None
 
 
+COUPLE = re.compile(r"남편|아내|와이프|신랑|신부|배우자|예비|여자친구|남자친구|여친|남친|애인")
+SELF_LABELS = {"나", "본인", "저", "내", "제", "우리"}
+KOREAN_COUNTS = (("여덟", 8), ("일곱", 7), ("여섯", 6), ("다섯", 5), ("넷", 4), ("셋", 3), ("둘", 2), ("혼자", 1), ("한명", 1), ("두명", 2), ("세명", 3), ("네명", 4))
+
+
+def occupants_alias(value) -> int | None:
+    """'3명'·'3인'·'셋'·'혼자'·3 → 정수. 읽지 못하면 None, 8을 넘으면 8."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        count = round(value) if math.isfinite(value) else None
+    else:
+        text = str(value).replace(" ", "")
+        digits = re.search(r"\d+", text)
+        count = int(digits[0]) if digits else next((n for word, n in KOREAN_COUNTS if word in text), None)
+    if count is None or count < 1:
+        return None
+    return min(count, 8)
+
+
+NAME_SPLIT = re.compile(r"[·,/+&]")
+KIND_WORDS = re.compile(r"(직장|학교|기타)\d*")
+COLLECTIVE = re.compile(r"모두|전부|전원|다\s*같이")
+
+
+def name_parts(label) -> list[str]:
+    """호칭 한 칸에 적힌 서로 다른 이름(적은 그대로). 직장·학교·기타 같은 종류 말은 이름이 아니다."""
+    found: list[str] = []
+    for part in NAME_SPLIT.split(str(label or "")):
+        name = part.strip()
+        collective = COLLECTIVE.search(name) or (name.replace(" ", "").endswith("다") and occupants_alias(name))
+        if name and not KIND_WORDS.fullmatch(name) and not collective and name not in found:
+            found.append(name)
+    return found
+
+
+def label_names(label) -> list[str]:
+    """name_parts에서 나·본인 같은 말을 '나' 하나로 센 이름 목록."""
+    found: list[str] = []
+    for name in name_parts(label):
+        name = "나" if name in SELF_LABELS else name
+        if name not in found:
+            found.append(name)
+    return found
+
+
+def read_people(data: dict, notes: list[str], occupants: int | None = None, group_names: int = 0) -> dict:
+    """한 곳에 함께 가는 사람 수(people)와 여러 이름이 적힌 호칭을 읽어 고친다.
+    숫자·'3명'·'셋 다'는 그 수, '모두'·'전부'는 함께 살 인원(없으면 호칭에 나온 사람 수, 최소 2명)이다.
+    이름이 둘 이상 적힌 호칭은 '나+상욱+환'으로 맞추고 그 수만큼으로 본다. 함께 살 인원보다 많으면 그 수로 줄인다.
+    group_names는 모든 곳의 호칭에 나온 서로 다른 사람 수다."""
+    out = dict(data)
+    raw_label = out.get("label")
+    label = "" if is_blank(raw_label) else str(raw_label).strip()
+    parts = name_parts(label)
+    names = len(parts)
+    count = None
+    given = out.get("people")
+    if isinstance(given, (list, tuple)):
+        listed = name_parts("+".join(str(v) for v in given if not is_blank(v)))
+        count = len(listed) or None
+        if listed and (not label or not parts):
+            parts, names = listed, len(listed)
+            label = "+".join(listed)
+    elif "people" in out and not is_blank(given):
+        text = "" if isinstance(given, bool) else given if isinstance(given, (int, float)) else str(given)
+        count = None if text == "" else occupants_alias(text)
+        if count is None and isinstance(text, str) and COLLECTIVE.search(text):
+            count = occupants or max(2, group_names, names)
+        if count is None:
+            notes.append(f"함께 가는 인원 '{str(given)[:20]}'{josa(str(given)[:20], '을', '를')} 읽지 못해 1명으로 봤어요.")
+    if names >= 2:
+        label = "+".join(parts)
+        count = max(count or 0, names)
+    elif label and (COLLECTIVE.search(label) or (label.replace(" ", "").endswith("다") and occupants_alias(label))):
+        count = count or occupants or occupants_alias(label) or max(2, group_names)
+        label = ""   # 모두·전부는 이름이 아니다
+    if count is not None and occupants and count > occupants:
+        notes.append(f"함께 가는 인원 {count}명이 함께 살 인원 {occupants}명보다 많아 {occupants}명으로 봤어요.")
+        count = occupants
+    if count is not None:
+        count = min(count, MAX_PEOPLE)
+    if "label" in out or label:
+        out["label"] = label
+    if "people" in out or count is not None:
+        out["people"] = count
+    return out
+
+
+def rooms_alias(value) -> str | None:
+    """'원룸'·'1.5룸'·'방2'·'쓰리룸' → 원룸·투룸·쓰리룸. 읽지 못하면 None."""
+    if is_blank(value):
+        return None
+    text = str(value).replace(" ", "").lower()
+    if text in ROOM_AREA:
+        return text
+    if re.search(r"쓰리룸|스리룸|포룸|방3|3룸|방4|4룸|three", text):
+        return "쓰리룸"
+    if re.search(r"투룸|방2|2룸|two", text):
+        return "투룸"
+    if re.search(r"원룸|1룸|1\.5룸|방1|one", text):
+        return "원룸"
+    return None
+
+
 def household_alias(value) -> str | None:
     """'신혼부부'·'예비부부' → 신혼, '1인가구'·'자취' → 1인, '자녀 있는 가족' → 가족. 모르면 None(서버가 추정)."""
     if is_blank(value):
         return None
     text = str(value).replace(" ", "")
-    if text in DEFAULT_AREA:
+    if text in HOUSEHOLDS:
         return text
     no_kids = re.search(r"(자녀|아이|애)[가는도]?없", text)
     if not no_kids and any(word in text for word in ("가족", "자녀", "아이", "육아", "학부모")):
         return "가족"
-    if any(word in text for word in ("신혼", "예비", "부부", "맞벌이", "커플", "2인", "두명", "둘")):
+    couple = COUPLE.search(text)
+    if not couple and re.search(r"룸메|친구|셰어|쉐어|하우스메이트|동거|같이사", text):
+        return "셰어"
+    if couple or any(word in text for word in ("신혼", "예비", "부부", "맞벌이", "커플", "2인", "두명", "둘")):
         return "신혼"
     if any(word in text for word in ("1인", "혼자", "자취", "싱글", "학생", "독신", "한명", "single")):
         return "1인"
@@ -281,9 +425,12 @@ def clean_place(data: dict, notes: list[str]) -> dict:
     data = {key: value for key, value in data.items() if key in HomeWorkplace.model_fields}
     if isinstance(data.get("query"), str):
         data["query"] = " ".join(data["query"].split())
-    label = data.get("label")
-    if "label" in data:
-        data["label"] = "" if is_blank(label) else str(label).strip()[:30]
+    if "label" in data or "people" in data:
+        data = read_people(data, notes)
+        if "label" in data:
+            data["label"] = data["label"][:30]
+            if data["label"].replace(" ", "") == str(data.get("query") or "").replace(" ", ""):
+                data["label"] = ""   # 장소 이름을 호칭으로 또 적은 것: 자동 이름표가 붙는다
     if "kind" in data:
         if is_blank(data["kind"]):
             del data["kind"]
@@ -318,15 +465,22 @@ def clean_conditions(data: dict, notes: list[str]) -> dict:
     data = {key: value for key, value in data.items() if key in HomeConditions.model_fields}
     if "workplaces" in data:
         places = usable_places(data["workplaces"])
+        said_occupants = occupants_alias(data.get("occupants")) if "occupants" in data else None
+        group = {name for place in places if isinstance(place, dict) for name in label_names(place.get("label"))}
+        for index, place in enumerate(places):
+            if isinstance(place, dict) and ("label" in place or "people" in place):
+                place_notes: list[str] = []
+                places[index] = read_people(place, place_notes, said_occupants, len(group))
+                notes += [f"{place.get('query')}: {note}" for note in place_notes]
         if len(places) > MAX_PLACES:
-            def days(place):
-                raw = place.get("days_per_week") if isinstance(place, dict) else getattr(place, "days_per_week", None)
-                return parse_days(raw) or 5
+            def trips(place):
+                get = place.get if isinstance(place, dict) else lambda key: getattr(place, key, None)
+                return (parse_days(get("days_per_week")) or 5) * (occupants_alias(get("people")) or 1)
             def name(place):
                 return place.get("query") if isinstance(place, dict) else getattr(place, "query", "")
-            keep = sorted(sorted(range(len(places)), key=lambda i: (-days(places[i]), i))[:MAX_PLACES])
+            keep = sorted(sorted(range(len(places)), key=lambda i: (-trips(places[i]), i))[:MAX_PLACES])
             dropped = [name(place) for i, place in enumerate(places) if i not in keep]
-            notes.append(f"자주 가는 곳은 {MAX_PLACES}곳까지 비교해요. 주 횟수가 많은 {MAX_PLACES}곳만 쓰고 뺀 장소: "
+            notes.append(f"자주 가는 곳은 {MAX_PLACES}곳까지 비교해요. 가는 횟수(인원 × 주 횟수)가 많은 {MAX_PLACES}곳만 쓰고 뺀 장소: "
                          + ", ".join(str(d) for d in dropped))
             places = [places[i] for i in keep]
         data["workplaces"] = places
@@ -352,7 +506,17 @@ def clean_conditions(data: dict, notes: list[str]) -> dict:
             notes.append(f"{name} {amount:,}은 원 단위로 보고 {amount // 10000:,}만원으로 읽었어요.")
             amount //= 10000
         data[key] = amount
+    if "occupants" in data:
+        data["occupants"] = occupants_alias(data["occupants"])
+    if "rooms" in data:
+        data["rooms"] = rooms_alias(data["rooms"])
     if "house_types" in data:
+        given_types = data["house_types"]
+        if is_blank(data.get("rooms")) and not is_blank(given_types):
+            joined = " ".join(map(str, given_types)) if isinstance(given_types, (list, tuple)) else str(given_types)
+            found = re.search(r"원룸|투룸|쓰리룸", joined)
+            if found:
+                data["rooms"] = found[0]
         data["house_types"] = house_type_aliases(data["house_types"], notes)
     if "priority" in data:
         data["priority"] = priority_alias(data["priority"])
@@ -480,6 +644,10 @@ class HomeWorkplace(StrictModel):
         description="주 몇 번 가는지. 순위의 가중치이고, 2회 이하인 곳은 상한을 넘어도 후보에 남음(max_min이 있으면 그 상한을 적용)")
     # 빌더는 빈 칸도 스키마 기본값을 채워 보내므로, '말하지 않음'은 기본값 대신 None으로 받는다.
     # 스키마에 pattern을 두지 않는다. "9:00"처럼 온 값은 서버가 "09:00"으로 고쳐 읽는다.
+    people: int | None = Field(
+        default=None, ge=1, le=MAX_PEOPLE,
+        description="그곳에 함께 가는 사람 수(본인 포함, 1~8). 같이 살 사람 여럿이 같은 학교·직장에 다니면 그 인원. "
+                    "비어 있으면 1명. 동네 순서에서 주 횟수 × 인원만큼 비중이 커짐")
     arrive_by: str | None = Field(default=None, description="도착 시각 HH:MM(24시간, 예: 09:00). 비우면 08:30")
     max_min: int | None = Field(default=None, ge=5, le=180,
                                 description="편도 상한(분). 선택. 비어 있으면 60분, 주 2회 이하인 곳은 상한 없음")
@@ -504,6 +672,15 @@ class HomeWorkplace(StrictModel):
     def weight(self) -> int:
         return self.days_per_week or 5
 
+    @property
+    def riders(self) -> int:
+        return self.people or 1
+
+    @property
+    def trips(self) -> int:
+        """이 곳으로 가는 주간 이동 수(인원 × 주 횟수). 순서의 가중치다."""
+        return self.weight * self.riders
+
     @computed_field
     @property
     def hard_limit(self) -> bool:
@@ -518,9 +695,9 @@ class Family(StrictModel):
 
 
 class HomeConditions(StrictModel):
-    # 스키마의 상한은 8이지만 4곳 이상 오면 주 횟수가 많은 3곳만 쓴다(오류로 끝내지 않는다).
+    # 스키마의 상한은 8이지만 5곳 이상 오면 가는 횟수(인원 × 주 횟수)가 많은 4곳만 쓴다(오류로 끝내지 않는다).
     workplaces: list[HomeWorkplace] = Field(min_length=1, max_length=8,
-        description="자주 가는 곳(직장·학교·기타) 목록. 검색에는 3곳까지 쓰며, 4곳 이상이면 주 횟수가 많은 3곳을 쓰고 나머지는 보고서에 적음")
+        description="자주 가는 곳(직장·학교·기타) 목록. 검색에는 4곳까지 쓰며, 5곳 이상이면 가는 횟수(인원 × 주 횟수)가 많은 4곳을 쓰고 나머지는 보고서에 적음")
     deal: Literal["전세", "월세"] = Field(default="전세", description="전세 또는 월세. 매매는 지원하지 않음")
     deposit_max_man: int | None = Field(default=None, ge=0, le=1000000,
         description="보증금 상한. 만원 단위 정수(4억 = 40000, 2천만 = 2000). 전세는 전세 보증금, 월세는 월세 보증금. "
@@ -533,19 +710,25 @@ class HomeConditions(StrictModel):
     area_m2: list[float] | None = Field(
         default=None, min_length=1, max_length=2,
         description="전용면적 ㎡ 목록. 선택. [59]처럼 값 하나면 ±5㎡ 범위, [최소, 최대]면 그 범위. "
-                    "평은 3.3을 곱한 값(24평 = 79). 비어 있으면 가구 유형에 맞는 크기")
+                    "평은 3.3을 곱한 값(24평 = 79). 비어 있으면 rooms, 함께 살 인원, 가구 순으로 정한 크기")
     house_types: list[HouseType] | None = Field(
         default=None, min_length=1, max_length=4,
         description="주택 유형. 빌라 = 연립다세대, 단독주택·다가구 = 단독다가구, 원룸·투룸 = 오피스텔+연립다세대+단독다가구. "
-                    "비어 있으면 1인은 오피스텔·연립다세대·단독다가구, 그 외는 아파트·오피스텔·연립다세대")
+                    "비어 있으면 1인·셰어는 오피스텔·연립다세대·단독다가구, 그 외는 아파트·오피스텔·연립다세대")
     priority: str = Field(default="both",
         description="통근 기준. both = 모두 상한 안(기본), fair = 서로 비슷하게, "
                     "favor:<label> = 그 호칭의 곳을 가깝게(예: favor:아내. workplaces의 label과 같은 글자)")
     family: Family | None = Field(default=None, description="자녀 정보(선택). 있으면 가구를 가족으로 보고 교육 인프라를 아이 시기에 맞춤")
-    household: Literal["1인", "신혼", "가족"] | None = Field(
+    household: Literal["1인", "신혼", "가족", "셰어"] | None = Field(
         default=None, description="1인=1인가구(교육 인프라 제외), 신혼=신혼·예비부부(어린이집·학원·초등학교·소아과), "
-                                  "가족=자녀 있는 가족(family.stage에 맞춰 교육 인프라 선택). "
-                                  "비어 있으면 자녀 정보가 있을 때 가족, 자주 가는 곳 2곳 이상은 신혼, 1곳은 1인으로 봄")
+                                  "가족=자녀 있는 가족(family.stage에 맞춰 교육 인프라 선택), "
+                                  "셰어=친구·룸메이트와 함께 사는 집(교육 인프라 제외). "
+                                  "비어 있으면 자녀 정보, 함께 살 인원, 호칭, 학교 여부, 주택 유형으로 추정하고 결과에 적음")
+    occupants: int | None = Field(
+        default=None, ge=1, le=8,
+        description="그 집에 함께 살 사람 수(본인 포함, 선택). area_m2가 비어 있을 때의 기본 크기와 가구 추정에 쓰임")
+    rooms: Literal["원룸", "투룸", "쓰리룸"] | None = Field(
+        default=None, description="말한 방 구성(선택). area_m2가 비어 있으면 이 구성의 크기로 찾음")
     arrival_date: date | None = Field(default=None,
         description="통근을 계산할 평일 날짜(YYYY-MM-DD). 선택. 비어 있으면 다음 평일")
     region_queries: list[str] | None = Field(default=None, min_length=1, max_length=12,
@@ -647,7 +830,7 @@ class HomeConditions(StrictModel):
         squeezed = target.replace(" ", "")
         rules = (
             lambda i, w: given_labels[i] == target,                       # 이름을 바꾸기 전 호칭
-            lambda i, w: target in w.label.split("·"),                     # 나·학교의 '학교'
+            lambda i, w: target in re.split(r"[·+]", w.label),             # 나·학교의 '학교', 나+상욱의 '나'
             lambda i, w: bool(given_labels[i]) and given_labels[i] in target,  # '아내 직장'처럼 호칭에 말을 덧붙임
             lambda i, w: kind_alias(target) == w.kind and (target == "기타" or w.kind != "기타"),  # 종류로 가리킴
             lambda i, w: squeezed in w.query.replace(" ", "") or w.query.replace(" ", "") in squeezed,  # 장소 이름
@@ -656,7 +839,7 @@ class HomeConditions(StrictModel):
             matched = [w for i, w in enumerate(places) if rule(i, w)]
             if not matched:
                 continue
-            pick = max(matched, key=lambda w: w.weight)  # 같은 횟수면 먼저 적은 곳
+            pick = max(matched, key=lambda w: w.trips)  # 같은 횟수면 먼저 적은 곳
             if len(matched) > 1:
                 notes.append(f"'{target} 쪽 가깝게'에 해당하는 곳이 여러 곳이라 주 횟수가 많은 {pick.label}({pick.query}) "
                              "기준으로 봤어요.")
@@ -669,39 +852,89 @@ class HomeConditions(StrictModel):
     def budget_given(self) -> bool:
         return self.deposit_max_man is not None or self.rent_max_man is not None
 
+    def people(self) -> list[str]:
+        """직장·학교에 다니는 서로 다른 사람의 호칭. 서버가 붙인 이름표(직장1)는 빼고, 나·본인 같은 말은 한 사람으로 센다.
+        '나+상욱+환'처럼 한 칸에 여럿이 적힌 호칭은 이름마다 센다."""
+        found: list[str] = []
+        for workplace in self.workplaces:
+            if workplace.kind == "기타":
+                continue
+            found += [name for name in label_names(workplace.label) if name not in found]
+        return found
+
+    def _infer_household(self, has_kids: bool, people: list[str]) -> tuple[str, str]:
+        """가구를 말하지 않았을 때의 추정과 그 이유 한 문장. 크기를 키우는 건 말한 인원뿐이고, 호칭·학교·주택 유형은 신혼 추정을 막기만 한다."""
+        if has_kids:
+            return "가족", "자녀 정보가 있어 자녀 있는 가족으로 보고 교육 인프라를 확인했습니다."
+        if self.occupants == 1:
+            return "1인", "함께 사는 인원이 1명이라 1인가구로 보고 생활 편의 인프라(편의점·약국)를 확인했습니다."
+        if any(COUPLE.search(w.label) for w in self.workplaces):
+            return "신혼", ("호칭으로 부부·연인으로 보고 신혼·맞벌이 가구로 교육 인프라"
+                          "(어린이집·학원·초등학교·소아과)까지 확인했습니다.")
+        if self.occupants and self.occupants >= 2:
+            return "셰어", (f"함께 살 인원이 {self.occupants}명이라 함께 사는 집으로 봤어요. "
+                          "교육 시설은 빼고 편의 시설을 확인했어요.")
+        together = max((w.riders for w in self.workplaces if w.kind != "기타"), default=1)
+        if together >= 2:
+            return "셰어", (f"같은 곳에 {together}명이 함께 다녀 함께 사는 집으로 봤어요. "
+                          "교육 시설은 빼고 편의 시설을 확인했어요.")
+        share = ("호칭이 여러 사람(" + ", ".join(people) + ")이라 함께 사는 집으로 봤어요. "
+                 "교육 시설은 빼고 편의 시설을 확인했어요.")
+        has_school = any(w.kind == "학교" for w in self.workplaces)
+        room_signal = (self.rooms is not None or has_school
+                       or (self.house_types is not None and set(self.house_types) == set(ROOM_TYPES)))
+        if room_signal:
+            if len(people) >= 2:
+                return "셰어", share
+            if has_school:
+                return "1인", "학교와 알바를 한 사람이 다니는 것으로 보고 1인가구로 찾았어요."
+            return "1인", "원룸·투룸을 찾는 것으로 보여 1인가구로 보고 생활 편의 인프라(편의점·약국)를 확인했습니다."
+        if len(people) >= 2:
+            return "셰어", share
+        jobs = [w for w in self.workplaces if w.kind == "직장"]
+        if len(jobs) >= 2 and all(w.weight >= 4 for w in jobs):
+            return "신혼", ("주 4회 이상 가는 직장이 2곳이라 맞벌이 2인 가구로 봤어요. 교육 인프라"
+                          "(어린이집·학원·초등학교·소아과)까지 확인했습니다.")
+        why = ("자주 가는 곳이 1곳이라" if len(self.workplaces) == 1 else
+               "함께 사는 사람이 따로 보이지 않아")
+        return "1인", f"{why} 1인가구로 보고 생활 편의 인프라(편의점·약국)를 확인했습니다."
+
     def normalized(self, now: datetime | None = None):
         now = now or datetime.now(KST)
         now = now.astimezone(KST)
         assumptions = list(self._notes)
-        household = self.household
+        household, occupants = self.household, self.occupants
         has_kids = bool(self.family and (self.family.kids or self.family.stage))
+        people = self.people()
         if household is None:
-            if has_kids:
-                household = "가족"
-                assumptions.append("자녀 정보가 있어 자녀 있는 가족으로 보고 교육 인프라를 확인했습니다.")
-            elif len(self.workplaces) >= 2:
-                household = "신혼"
-                assumptions.append("자주 가는 곳이 2곳 이상이라 신혼·맞벌이 가구로 보고 교육 인프라"
-                                   "(어린이집·학원·초등학교·소아과)까지 확인했습니다.")
-            else:
-                household = "1인"
-                assumptions.append("자주 가는 곳이 1곳이라 1인가구로 보고 생활 편의 인프라(편의점·약국)를 확인했습니다.")
+            household, line = self._infer_household(has_kids, people)
+            assumptions.append(line)
+        elif household == "1인" and occupants and occupants >= 2:
+            household = "셰어"
+            assumptions.append(f"1인가구라고 하셨지만 함께 살 인원이 {occupants}명이라 친구·룸메이트와 함께 사는 집으로 봤어요.")
         elif household == "가족" and not (self.family and self.family.stage):
             assumptions.append("아이 시기를 몰라 어린이집·학원·초등학교·소아과를 모두 확인했습니다.")
+        said_occupants = occupants   # 크기는 말한 인원으로만 정한다(아래에서 채우는 2명은 크기에 쓰지 않는다)
+        if household == "셰어" and occupants is None and self.household == "셰어":
+            occupants = max(2, len(people), max(w.riders for w in self.workplaces))
+        area = self.area_m2
+        area_given = area is not None
+        if area is None:
+            area = default_area(household, said_occupants, self.rooms)
         house_types = self.house_types
         if house_types is None:
             # 1인 원룸 계약은 다가구가 가장 많다(2026.09~11 광진구 월세 신규: 다가구 1,702·빌라 566·오피스텔 325건).
-            house_types = list(ROOM_TYPES) if household == "1인" else list(FAMILY_TYPES)
+            house_types = list(ROOM_TYPES) if household in ROOM_HOUSEHOLDS else list(FAMILY_TYPES)
             assumptions.append(f"주택 유형은 {'·'.join(house_types)}로 찾았습니다.")
         if "단독다가구" in house_types:
-            if household == "1인":
+            if household == "1인" or (household == "셰어" and area[1] <= SHARE_DETACHED_MAX_M2):
                 assumptions.append("단독·다가구는 국토부 자료에 면적이 없어 크기로 거르지 않고 동네 시세에 함께 넣었습니다.")
+            elif household == "셰어":
+                assumptions.append("단독·다가구는 면적 자료가 없어 투룸·쓰리룸인지 알 수 없으므로 예산 판단에서 뺐어요.")
             else:
                 assumptions.append("단독·다가구는 국토부 자료에 면적이 없어 방 크기를 알 수 없으므로 예산 판단에서 뺐어요.")
-        area = self.area_m2
-        if area is None:
-            area = DEFAULT_AREA[household]
-            assumptions.append(f"{household} 가구 기준으로 전용면적 {span(f'{area[0]:g}', f'{area[1]:g}')}㎡를 찾았습니다.")
+        if not area_given:
+            assumptions.append(area_reason(household, said_occupants, self.rooms, area))
         # 예산은 지어내지 않는다. 말하지 않은 쪽은 거르지 않고, 시세는 참고로만 보여 준다.
         deposit, rent = self.deposit_max_man, self.rent_max_man
         if deposit is None and rent is None:
@@ -713,6 +946,8 @@ class HomeConditions(StrictModel):
             assumptions.append("보증금 상한을 적지 않아 월세로만 걸렀습니다.")
         if self.deal == "월세" and deposit is not None and self.deposit_strict:
             assumptions.append("보증금이 상한 이하인 계약만 예산 안으로 봤어요.")
+        if household == "셰어" and (deposit is not None or rent is not None):
+            assumptions.append("보증금·월세는 집 전체 금액으로 봤어요. 1인당 금액이면 합친 금액을 알려 주세요.")
         assumptions += [PREFERENCE_NOTES[p] for p in self.preferences or ()]
         places = []
         for workplace in self.workplaces:
@@ -726,7 +961,14 @@ class HomeConditions(StrictModel):
             elif workplace.max_min is None:
                 update["max_min"] = 60
                 assumptions.append(f"{workplace.label}: 편도 상한 60분을 가정했습니다.")
+            if workplace.riders >= 2 and len(self.workplaces) >= 2:
+                assumptions.append(f"{workplace.label}: {workplace.riders}명이 주 {workplace.weight}회 가는 곳이라 "
+                                   f"주 {workplace.trips}회만큼 비중을 뒀어요.")
             places.append(workplace.model_copy(update=update))
+        if household == "셰어" and len(people) >= 2 and all(w.people is None for w in self.workplaces):
+            for workplace in self.workplaces:   # 주인 없는 학교: 몇 명이 다니는지 알 수 없어 한 사람으로 봤다
+                if workplace.kind == "학교" and not label_names(workplace.label):
+                    assumptions.append(f"{workplace.query}: 한 사람이 다니는 곳으로 봤어요. 함께 다니면 몇 명인지 알려 주세요.")
 
         def arrival_times(day: date) -> list[datetime]:
             return [datetime(day.year, day.month, day.day, *map(int, w.arrive_by.split(":")), tzinfo=KST)
@@ -757,7 +999,8 @@ class HomeConditions(StrictModel):
         arrivals = [arrival.isoformat() for arrival in arrival_times(target)]
         result = self.model_copy(update={"workplaces": places, "house_types": house_types, "area_m2": area,
                                          "deposit_max_man": deposit, "rent_max_man": rent,
-                                         "arrival_date": target, "household": household})
+                                         "arrival_date": target, "household": household,
+                                         "occupants": occupants})
         return result, assumptions, arrivals
 
 
@@ -765,10 +1008,10 @@ class HomeConditions(StrictModel):
 # 검증 오류를 사람이 읽는 글로
 # ---------------------------------------------------------------------------
 FIELD_NAMES = {"workplaces": "자주 가는 곳", "query": "장소 이름", "label": "누가", "kind": "종류",
-               "days_per_week": "주 몇 회", "arrive_by": "도착 시각", "max_min": "최대 통근", "deal": "거래",
+               "days_per_week": "주 몇 회", "people": "함께 가는 인원", "arrive_by": "도착 시각", "max_min": "최대 통근", "deal": "거래",
                "deposit_max_man": "보증금(예산)", "rent_max_man": "월세", "assets_man": "모아 둔 돈", "area_m2": "크기",
                "house_types": "주택 유형", "priority": "통근 기준", "family": "아이 정보", "stage": "아이 시기",
-               "kids": "자녀", "household": "가구", "arrival_date": "기준 날짜", "leave_time": "끝나는 시각", "region_queries": "찾을 지역",
+               "kids": "자녀", "household": "가구", "occupants": "함께 살 인원", "rooms": "방 구성", "arrival_date": "기준 날짜", "leave_time": "끝나는 시각", "region_queries": "찾을 지역",
                "top_k": "보여 줄 동네 수", "school_focus": "학원 접근성이 중요한지",
                "ranking_goal": "추천 우선순위", "preferences": "추가 요구", "amenities": "가까이 원한 시설",
                "deposit_strict": "보증금 상한 엄격히"}

@@ -360,3 +360,45 @@ def test_example_text_shows_strict_count_when_smaller():
     assert example_text(base, "월세", True, 1000) == "가단지(2001년) 보증금 1,000만 / 월 55만·예산 안 3건(보증금 1,000만 이하 1건)"
     same = {**base, "budget_strict_deals": 3}
     assert example_text(same, "월세", True, 1000) == "가단지(2001년) 보증금 1,000만 / 월 55만·예산 안 3건"
+
+
+# ---- v0.10.0 셰어 ----------------------------------------------------------------
+def test_share_household_has_no_education_and_shows_one_person_shops():
+    from homefit.life import education_plan, shown_shops
+    share = HomeConditions(workplaces=[{"query": "강남역"}], household="셰어", occupants=3).normalized()[0]
+    assert education_plan(share) == set()
+    assert shown_shops(share) == ["코인세탁", "헬스"]
+
+
+def test_smaller_area_ladder():
+    from homefit.tradeoffs import smaller_area
+
+    def step(household, **kw):
+        cond = HomeConditions(workplaces=[{"query": "강남역"}], household=household, **kw).normalized()[0]
+        return smaller_area(cond)
+    assert step("가족") == [54.0, 64.0] and step("신혼") == [39.0, 49.0]
+    assert step("1인") is None and step("셰어") is None             # 셰어 기본([15, 40])은 가장 작은 크기대
+    assert step("셰어", occupants=4) == [40, 70]
+    assert step("셰어", occupants=3) == [30, 50]
+    assert step("셰어", occupants=2) == [15, 40]
+
+
+def test_input_form_asks_share_occupants_and_lists_share_in_household_choices():
+    from homefit.report import input_form
+    base = {"priority": "both", "deal": "월세", "deposit_max_man": 1000, "workplaces": [{"query": "강남역", "label": "직장1"}]}
+    blank = input_form({**base})
+    assert "친구·룸메이트" in blank.splitlines()[0]
+    share = input_form({**base, "household": "셰어", "occupants": 3})
+    assert "함께 살 인원: 3" in share and "가구: 친구·룸메이트와 함께" in share
+    assert "함께 살 인원: ○" in input_form({**base, "household": "셰어"})
+
+
+def test_input_form_lists_riders_only_for_shared_places_and_main_place_follows_trips():
+    from homefit.report import input_form, main_place
+    shared = {"query": "건국대학교", "label": "나+상욱+환", "kind": "학교", "days_per_week": 3, "people": 3}
+    solo = {"query": "강남역", "label": "나", "days_per_week": 5}
+    form = input_form({"priority": "both", "deal": "월세", "deposit_max_man": 1000, "workplaces": [shared, solo]})
+    assert "  함께 가는 인원: 3" in form and form.count("함께 가는 인원") == 1
+    assert main_place({"workplaces": [shared, solo]})["query"] == "건국대학교"        # 3명 × 3 = 9 > 5
+    assert main_place({"workplaces": [{**shared, "people": None}, solo]})["query"] == "강남역"
+

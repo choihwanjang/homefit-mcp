@@ -547,10 +547,13 @@ def test_detail_location_line():
 
 
 # ---- 길이 ---------------------------------------------------------------------------------
-def test_summary_under_limit_worst_case():
+@pytest.mark.parametrize("places", [3, 4])
+def test_summary_under_limit_worst_case(places):
     data = base_result(many=8, family=True)
     data["conditions"]["workplaces"] = [_place("엄마", "판교역"), _place("아빠", "수원역"), _place("할머니", "동탄역")]
-    data["given"]["places"] = data["given"]["places"][:1] * 3
+    if places == 4:   # 셋이 함께 다니는 학교(긴 호칭, 3명 주 5회)
+        data["conditions"]["workplaces"].append({**_place("엄마+아빠+할머니", "아주긴이름의대학교"), "kind": "학교", "people": 3})
+    data["given"]["places"] = [{**data["given"]["places"][0], "people": index == 3} for index in range(places)]
     data["conditions"]["house_types"] = ["오피스텔", "연립다세대"]
     data["places"] = [{"label": w["label"], "name": w["query"], "sido": "경기", "sigungu": "성남시 분당구",
                        "station_lines": {"경강선": w["query"]}} for w in data["conditions"]["workplaces"]]
@@ -558,6 +561,8 @@ def test_summary_under_limit_worst_case():
     for index, item in enumerate(data["results"]):
         item["commute"] = {"엄마": 30 + index, "아빠": 31, "할머니": 32}
         item["distance_km"] = {"엄마": 25.0, "아빠": 21.0, "할머니": 22.0}
+        if places == 4:
+            item["commute"]["엄마+아빠+할머니"], item["distance_km"]["엄마+아빠+할머니"] = 33, 23.0
         item["name"] = f"경기도 아주긴이름의시 아주긴이름의면 아주긴이름의리{index}"
         item["links"]["naver_land_map"] = long_link
         item["life"]["nearest_station"] = {"places": [{"name": "아주긴이름의역 경강선", "straight_distance_m": 300}]}
@@ -928,7 +933,7 @@ def test_rank_tie_on_nearest_complex_prefers_shorter_range():
     from types import SimpleNamespace
 
     from homefit.home_search import rank_key
-    place = SimpleNamespace(label="직장1", hard_limit=True, max_min=40, days_per_week=5, weight=1.0)
+    place = SimpleNamespace(label="직장1", hard_limit=True, max_min=40, days_per_week=5, weight=1.0, riders=1, trips=1.0)
     cond = SimpleNamespace(workplaces=[place], priority="both")
     wide = {"commute": {"직장1": 30}, "commute_range_ok": {"직장1": [30, 40]}, "price": {"median_man": 80}, "key": "a"}
     tight = {"commute": {"직장1": 30}, "commute_range_ok": {"직장1": [30, 33]}, "price": {"median_man": 85}, "key": "b"}

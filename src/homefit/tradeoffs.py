@@ -9,6 +9,20 @@ SOLID = ("충분", "충분(6개월)")
 COMMUTE_STEPS = (5, 10, 15, 20, 25, 30)
 BUDGET_STEPS = (5, 10, 15, 20, 30, 50, 75, 100)
 SMALLER_AREA = {"가족": [54.0, 64.0], "신혼": [39.0, 49.0]}   # 한 단계 작은 크기대(1인은 하지 않는다)
+SHARE_LADDER = ([50, 85], [40, 70], [30, 50], [15, 40])   # 셰어는 큰 크기대부터 한 칸씩 내려간다
+
+
+def smaller_area(conditions):
+    """한 단계 작은 크기대. 1인과 가장 작은 크기대([15, 40])는 None."""
+    household = conditions.household
+    if household in SMALLER_AREA:
+        return SMALLER_AREA[household]
+    if household == "셰어" and conditions.area_m2:
+        current = [float(v) for v in conditions.area_m2]
+        for index, step in enumerate(SHARE_LADDER[:-1]):
+            if current == [float(v) for v in step]:
+                return list(SHARE_LADDER[index + 1])
+    return None
 ORDER = {"area_first": 0, "commute": 1, "budget": 2, "min_budget": 3, "min_commute": 4, "area": 5, "house_type": 6}
 
 
@@ -116,13 +130,13 @@ async def compute_tradeoffs(pool, conditions, raw_conditions, top_k, raw, region
             out.append({"kind": "min_commute", "name": nearest["name"], "commute": dict(nearest["commute"])})
     reach_keys = {d["key"] for d in pool if commute_ok(d, conditions)}
     household = conditions.household
-    if reach_keys and raw_conditions.area_m2 is None and household in SMALLER_AREA and base_n < top_k:
-        small = SMALLER_AREA[household]
+    small = smaller_area(conditions)
+    if reach_keys and raw_conditions.area_m2 is None and small and base_n < top_k:
         found = count_solid_dongs(raw, conditions.model_copy(update={"area_m2": small}), reach_keys)
         if found:
             out.append({"kind": "area", "area_m2": small, "count": len(found),
                         "names": [d["name"] for d in found[:3]], "first": base_n == 0})
-    if (reach_keys and raw_conditions.house_types is None and household != "1인" and base_n == 0
+    if (reach_keys and raw_conditions.house_types is None and household in ("신혼", "가족") and base_n == 0
             and "연립다세대" not in conditions.house_types):
         rows = await probe_villa_rows(conditions, regions, months, public, unverified, searcher)
         found = count_solid_dongs(rows, conditions, reach_keys) if rows else []
@@ -149,10 +163,10 @@ async def empty_hint(conditions, raw, regions, months, public, unverified, now, 
     if regions and public_room(public, jobs):
         more, _ = await load_rows(regions, conditions.house_types, backfill_months(now), public, unverified)
     hint["months6_deals"] = contracts(raw + more, conditions) if more or raw else 0
-    if conditions.household in SMALLER_AREA and conditions.area_m2 != SMALLER_AREA[conditions.household]:
-        small = SMALLER_AREA[conditions.household]
+    small = smaller_area(conditions)
+    if small and conditions.area_m2 != small:
         hint["small_area"] = {"area_m2": small, "deals": contracts(raw, conditions.model_copy(update={"area_m2": small}))}
-    if conditions.household != "1인" and "연립다세대" not in conditions.house_types:
+    if conditions.household in ("신혼", "가족") and "연립다세대" not in conditions.house_types:
         rows = await probe_villa_rows(conditions, regions, months, public, unverified, searcher)
         hint["house_type"] = {"types": ["연립다세대"], "deals": contracts(rows, conditions)}
     return hint

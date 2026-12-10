@@ -13,6 +13,15 @@ from .models import ResolvedLocation
 GOOGLE_ROUTES_DOCS = "https://developers.google.com/maps/documentation/routes/compute_route_matrix"
 
 
+ELEMENTS_UP_TO_3_PLACES = 200   # 장소 3곳 이하 한 번의 검색이 쓸 수 있는 Google 행렬 원소 수(최악 195)
+ELEMENTS_4_PLACES = 260         # 장소 4곳(최악 260)
+
+
+def route_budget(places: int) -> int:
+    """자주 가는 곳 수에 맞는 한 번의 검색 원소 한도. 3곳까지는 200, 4곳은 260이다."""
+    return ELEMENTS_4_PLACES if places >= 4 else ELEMENTS_UP_TO_3_PLACES
+
+
 class GoogleRoutes:
     """Arrival-time TRANSIT matrix, with different arrival times in separate requests."""
     def __init__(self, key: str, *, transport=None, max_elements=200, cache=None, parallel=4):

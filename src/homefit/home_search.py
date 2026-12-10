@@ -20,7 +20,7 @@ from .brief import (
     resume_line,
     station_parts,
 )
-from .conditions import KST, HomeConditions, backfill_months, josa, recent_months
+from .conditions import KST, HomeConditions, backfill_months, josa, label_names, recent_months
 from .kakao import MapError
 from .life import academy_edu, collect_life
 from .links import attach_naver_links, filter_enabled, kakao_car_url, link_conditions, naver_land_url
@@ -41,7 +41,7 @@ from .tradeoffs import commute_ok, compute_tradeoffs, empty_hint
 from .units import half_up, move_word, span
 
 log = logging.getLogger("homefit")
-RULES_VERSION = 12  # 판정·순위 규칙의 판 번호. 결과 캐시 키에 들어가 규칙이 바뀌면 옛 결과가 나가지 않는다.
+RULES_VERSION = 15  # 판정·순위 규칙의 판 번호. 결과 캐시 키에 들어가 규칙이 바뀌면 옛 결과가 나가지 않는다.
 PUBLIC_PARALLEL = 6    # 실거래 조회를 한 번에 몇 개씩 부를지. 캐시가 빈 첫 실행 시간을 줄인다.
 GEOCODE_PARALLEL = 8   # 단지 주소 → 좌표
 LIFE_PARALLEL = 5      # 최종 동네의 생활 시설
@@ -142,12 +142,50 @@ def tier_of(item) -> int:
 # ---------------------------------------------------------------------------
 def weekly_avg_of(minutes: dict, conditions):
     places = conditions.workplaces
-    return sum(minutes[w.label] * w.weight for w in places) / sum(w.weight for w in places)
+    return sum(minutes[w.label] * w.trips for w in places) / sum(w.trips for w in places)
 
 
 def weekly_average(item, conditions):
     """주 몇 번 가는지로 가중한 평균 통근 분. 횟수를 안 주면 주 5회로 본다."""
     return weekly_avg_of(item["commute"], conditions)
+
+
+COMMUTE_MAX_SHARE = 0.5   # 둘 이상일 때 가장 오래 걸리는 곳의 비중. 나머지 반은 주 횟수로 가중한 평균.
+STAGE2_MARGIN_MIN = 2.0   # 2단계 마지막 자리와 통근 순위값 차가 이 분 이하면 같은 줄로 본다.
+STAGE2_MARGIN_MAX = 3     # 그렇게 덧붙이는 동네는 최대 이 수만큼.
+
+
+def person_trips(hard, occupants) -> list[list[tuple[object, int]]] | None:
+    """사람마다 다니는 곳 [(장소, 주 횟수)]. 함께 가는 사람이 있을 때 쓴다. 배정할 수 없으면 None.
+    여러 이름이 적힌 호칭은 그 이름들에, 전체 인원(함께 살 인원·이름 수·가장 많이 함께 가는 인원 중 큰 값) 이상이 가는 곳은 전원에 배정한다
+    (이름이 모자라면 이름 없는 사람으로 채움). 혼자 가는 곳은 적힌 호칭에, 호칭이 없으면 남는 이름 없는 자리에 차례로 두고
+    자리가 없으면 따로 한 사람으로 센다. 일부만 함께 가는데 이름이 없으면 배정할 수 없다."""
+    names: list[str] = []
+    for w in hard:
+        names += [name for name in label_names(w.label) if name not in names]
+    total = max(occupants or 0, len(names), max(w.riders for w in hard))
+    people: list[list] = [[] for _ in range(total)]   # 앞 len(names)자리는 이름 있는 사람, 나머지는 이름 없는 사람
+    free = len(names)
+    for w in hard:
+        own = [names.index(name) for name in label_names(w.label)]
+        if w.riders >= total:
+            seats = list(range(total))
+        elif w.riders >= 2:
+            fill = w.riders - len(own)
+            if not own or fill < 0 or free + fill > len(people):
+                return None
+            seats = own + list(range(free, free + fill))
+            free += fill
+        elif own:
+            seats = own[:1]
+        else:
+            if free >= len(people):
+                people.append([])
+            seats = [free]
+            free += 1
+        for seat in seats:
+            people[seat].append((w, w.weight))
+    return [trips for trips in people if trips]
 
 
 def rank_main(minutes: dict, conditions):
@@ -157,7 +195,40 @@ def rank_main(minutes: dict, conditions):
         return max(times) - min(times)
     if conditions.priority.startswith("favor:"):
         return minutes[conditions.priority.split(":", 1)[1]]
-    return max(times)
+    if len(hard) == 1:
+        return max(times)
+    avg = sum(minutes[w.label] * w.trips for w in hard) / sum(w.trips for w in hard)
+    longest = max(times)
+    if any(w.riders >= 2 for w in hard):   # 함께 가는 사람이 있으면 가장 긴 곳이 아니라 통근이 가장 긴 사람의 평균을 본다
+        groups = person_trips(hard, getattr(conditions, "occupants", None))
+        if groups:
+            longest = max(sum(minutes[w.label] * days for w, days in trips) / sum(days for _, days in trips)
+                          for trips in groups)
+    return round(COMMUTE_MAX_SHARE * longest + (1 - COMMUTE_MAX_SHARE) * avg, 2)
+
+
+def margin_dongs(prov, stage2_n, conditions, band_of, room, n_places) -> list:
+    """2단계 마지막 자리 바로 뒤에서 순서 앞머리가 같고 통근 순위값이 STAGE2_MARGIN_MIN분 안인 동네를 최대 STAGE2_MARGIN_MAX곳 덧붙인다.
+    경로 자리(room)가 모자라면 덧붙이는 수를 줄인다."""
+    if not 0 < stage2_n <= len(prov):
+        return []
+    cutoff = prov[stage2_n - 1]
+
+    def head_of(d):
+        return (d["fits"], tier_of(d) if d["fits"] else 0,
+                band_of(d) if d["fits"] and conditions.ranking_goal not in ("cost", "commute") else 0,
+                round(d["miss_score"], 1))
+
+    limit = rank_main(cutoff["commute"], conditions) + STAGE2_MARGIN_MIN
+    extra = []
+    for d in prov[stage2_n:]:
+        if len(extra) >= STAGE2_MARGIN_MAX:
+            break
+        if head_of(d) == head_of(cutoff) and rank_main(d["commute"], conditions) <= limit:
+            extra.append(d)
+    while extra and room < (stage2_n + len(extra)) * 2 * n_places:
+        extra.pop()
+    return extra
 
 
 def range_upper(item, conditions) -> dict:
@@ -255,8 +326,33 @@ def simpler_names(query: str) -> list[str]:
     return names
 
 
-async def resolve_one(query: str, maps):
+STATION_NEAR_M = 600   # 같은 이름의 역 문서가 모두 이 거리 안이면 한 역(노선·출구가 다른 문서)으로 본다
+
+
+async def station_first(query: str, maps, kind: str):
+    """'군자'처럼 이름만 적은 곳을 역 이름으로 먼저 찾는다. 역이 없으면 None(기존 흐름), 같은 이름의 역이 멀리 떨어진
+    여러 곳이면 (None, 후보, 이름)이다. 학교·'역'으로 끝나는 이름·글자 수 밖의 이름은 부르지 않는다."""
+    if (kind == "학교" or query.endswith("역") or not re.fullmatch(r"[가-힣0-9]{2,10}", query)
+            or not hasattr(maps, "station")):
+        return None
+    try:
+        stations = await maps.station(query)
+    except MapError as error:
+        if error.fatal:
+            raise
+        return None
+    if not stations:
+        return None
+    if any(haversine_m(a, b) > STATION_NEAR_M for a in stations for b in stations):
+        return None, stations, query
+    return stations[0].model_copy(update={"resolution": "역 이름으로 찾음"}), None, query
+
+
+async def resolve_one(query: str, maps, kind: str = "직장"):
     """(찾은 위치 또는 None, 여러 곳일 때의 후보, 실제로 찾은 이름). 못 찾으면 이름을 줄여 가며 다시 찾는다."""
+    first = await station_first(query, maps, kind)
+    if first is not None:
+        return first
     for name in [query, *simpler_names(query)]:
         try:
             return await maps.resolve(Location(name=name[:100])), None, name
@@ -275,7 +371,10 @@ async def resolve_places(conditions, maps):
     '카카오 판교오피스 3층'처럼 못 찾는 이름은 서버가 정해진 순서로 줄여 다시 찾는다(LLM이 장소를 바꿔 다시 부르지 않게)."""
     resolved, ambiguous, shortened, notes = {}, {}, {}, []
     for index, place in enumerate(conditions.workplaces):
-        point, matches, used = await resolve_one(place.query, maps)
+        point, matches, used = await resolve_one(place.query, maps, place.kind)
+        if point is not None and point.resolution == "역 이름으로 찾음":
+            notes.append(f"'{place.query}'{josa(place.query, '은', '는')} {point.name}{josa(point.name, '으로', '로')} 봤어요. "
+                         "다른 곳이면 건물 이름이나 주소를 적어 주세요.")
         if matches is not None:
             shortened[index] = used
         elif used != place.query:
@@ -357,10 +456,13 @@ def what_if(ranked, conditions):
     return changes
 
 
+HOUSEHOLD_SEEN = {"1인": "1인 가구로", "신혼": "신혼 가구로", "가족": "자녀 있는 가족으로", "셰어": "친구·룸메이트와 함께 사는 집으로"}
+
+
 def refine_hints(raw, conditions, *, no_solid_fit=False):
     """말하지 않아 기본값을 쓴 것 중 결과를 가장 크게 바꾸는 것부터 최대 3개."""
     hints = []
-    if raw.area_m2 is None and no_solid_fit and conditions.household != "1인":
+    if raw.area_m2 is None and no_solid_fit and conditions.household in ("신혼", "가족"):
         low, high = conditions.area_m2
         pyeong = {(79, 89): "(30평대)", (54, 64): "(20평대)"}.get((half_up(low), half_up(high)), "")
         hints.append(f"크기를 적지 않아 전용 {span(half_up(low), half_up(high))}㎡{pyeong}로 찾았어요. "
@@ -379,7 +481,7 @@ def refine_hints(raw, conditions, *, no_solid_fit=False):
             hints.append("끝나는 시각을 적으면 돌아오는 길도 재 드려요.")
             break
     if raw.household is None and not (raw.family and (raw.family.kids or raw.family.stage)):
-        hints.append(f"가구를 적지 않아 {conditions.household} 가구로 봤어요. 가구에 따라 크기와 확인하는 시설이 달라져요.")
+        hints.append(f"가구를 적지 않아 {HOUSEHOLD_SEEN[conditions.household]} 봤어요. 가구에 따라 크기와 확인하는 시설이 달라져요.")
     if conditions.household == "가족" and not (conditions.family and conditions.family.stage):
         hints.append("아이 시기(영유아·초등·중고등)를 적으면 그 시기에 필요한 시설만 골라 보여 드려요.")
     if raw.area_m2 is None and not any("크기를 적지" in h for h in hints):
@@ -670,6 +772,11 @@ def priority_note(conditions) -> str | None:
             limit_text = f"상한 {others[0].max_min}분" if len(limits) == 1 else "상한"
             tail = f" {names} {word}도 {limit_text} 안인 곳만 맞는 동네로 봤어요."
         return (f"통근 기준이 '{target} 쪽 가깝게'라서 {target} 쪽({place.query})에 가까운 지역부터 찾았어요.{tail}")
+    hard = [w for w in conditions.workplaces if w.hard_limit]
+    if len(hard) >= 2 and any(w.riders >= 2 for w in hard):
+        return "순서는 통근이 가장 긴 사람의 평균과 모든 이동(인원 × 주 횟수)의 평균을 반씩 본 값이 짧은 동네부터예요."
+    if len(hard) >= 2:
+        return "순서는 가장 오래 걸리는 분의 통근과 주 횟수로 본 평균 통근을 반씩 본 값이 짧은 동네부터예요."
     return None
 
 
@@ -933,7 +1040,10 @@ async def search(conditions: HomeConditions, maps, routes, public, *, now=None, 
     if room < stage2_n * 1 * n_places:
         stage2_n = max(top_k, room // max(1, n_places))
         searcher.reduced.append("2단계 동네 수")
-    top = [by_key[d["key"]] for d in prov[:stage2_n]]
+    extra_dongs = []
+    if per_dong == 3 and conditions.ranking_goal != "cost":
+        extra_dongs = margin_dongs(prov, stage2_n, conditions, searcher.academy_band_of, google_room(routes), n_places)
+    top = [by_key[d["key"]] for d in prov[:stage2_n] + extra_dongs]
     with timer.stage("stage2"):
         await searcher.stage2(top, per_dong)
     stage2_keys = {d["key"] for d in top}
